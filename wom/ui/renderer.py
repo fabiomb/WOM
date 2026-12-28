@@ -19,6 +19,7 @@ from wom.core.hexgrid import (
     pixel_to_hex,
     world_to_pixel,
 )
+from wom.core.vision import is_army_visible, visible_hexes
 from wom.core.worldmap import BRIDGE_TERRAINS, Coord, Terrain
 from wom.ui import chrome, fonts, texture, theme
 from wom.ui.animation import loop_frame
@@ -98,6 +99,7 @@ class MapRenderer:
         self._ambient_overlay_cache: dict[tuple[int, int], pygame.Surface] = {}
         self._vfx_overlay_cache: dict[tuple[int, int], pygame.Surface] = {}
         self._shadow_cache: dict[tuple[int, int], pygame.Surface] = {}
+        self._fog_hex_cache: dict[int, tuple[pygame.Surface, pygame.Surface]] = {}
         self._shake_offset: tuple[int, int] = (0, 0)
         self._paper_src = load_image("paper")
         self._compass_src = load_image("compass")
@@ -266,6 +268,7 @@ class MapRenderer:
         hover_tile: Coord | None = None,
         combat_preview: BattlePreview | None = None,
         preview_target: Coord | None = None,
+        viewer_id: int | None = None,
     ) -> None:
         """Dibuja el estado del juego. Con `hide_armies` omite los ejércitos:
         durante la animación de fin de turno los dibuja GameScreen en sus
@@ -273,15 +276,33 @@ class MapRenderer:
         las cruces del turno recién jugado: la animación de batalla todavía
         no reveló esas muertes."""
         self._shake_offset = vfx.shake.offset() if vfx is not None else (0, 0)
+        use_fog = game.fog_of_war and viewer_id is not None
+        vis: set[Coord] | None = (
+            visible_hexes(game, viewer_id) if use_fog and viewer_id is not None else None
+        )
+        exp: set[Coord] = (
+            game.explored.get(viewer_id, set()) if use_fog and viewer_id is not None else set()
+        )
+        known: set[Coord] | None = (exp | vis) if (use_fog and vis is not None) else None
         try:
             self._draw_terrain(surface, game, anim_time=anim_time)
             self._draw_vintage(surface, game)
-            self._draw_sites(surface, game, anim_time=anim_time)
+            self._draw_sites(surface, game, anim_time=anim_time, known=known)
             self._draw_hover(surface, game, hover_tile)
-            self._draw_crosses(surface, game, hide_new=hide_new_crosses)
-            self._draw_paths(surface, game, selected_id, pending_paths)
+            self._draw_crosses(surface, game, hide_new=hide_new_crosses, known=known)
+            if use_fog and vis is not None:
+                self._draw_fog_of_war(surface, game, vis, exp)
+            self._draw_paths(
+                surface, game, selected_id, pending_paths, viewer_id=viewer_id, vis=vis
+            )
             if not hide_armies:
                 for army in game.armies:
+                    if (
+                        use_fog
+                        and viewer_id is not None
+                        and not is_army_visible(game, viewer_id, army, vis)
+                    ):
+                        continue
                     self._draw_army(
                         surface,
                         game,
@@ -289,7 +310,9 @@ class MapRenderer:
                         selected=army.id == selected_id,
                         anim_time=anim_time,
                     )
-            self._draw_path_markers(surface, game, selected_id, pending_paths)
+            self._draw_path_markers(
+                surface, game, selected_id, pending_paths, viewer_id=viewer_id, vis=vis
+            )
             if selected_fort is not None:
                 pygame.draw.polygon(
                     surface, theme.SELECTION, self.hex_poly(selected_fort, inset=1.5), 3
@@ -302,6 +325,50 @@ class MapRenderer:
                 self._draw_combat_preview(surface, game, combat_preview, preview_target)
         finally:
             self._shake_offset = (0, 0)
+
+    def _fog_hex_surfaces(self) -> tuple[pygame.Surface, pygame.Surface]:
+        """Cache por `tile_size` de los dos polígonos de niebla de guerra:
+        `(inexplorado, explorado_fuera_de_vision)` sin asignaciones por frame."""
+        size = self.tile_size
+        cached = self._fog_hex_cache.get(size)
+        if cached is not None:
+            return cached
+        assets = self.assets
+        w, h = assets.hex_surf_w, assets.hex_surf_h
+        verts = hex_vertices(w / 2.0, h / 2.0, assets.hex_radius + 0.6)
+        unexplored = pygame.Surface((w, h), pygame.SRCALPHA)
+        pygame.draw.polygon(unexplored, (8, 9, 13, 238), verts)
+        dimmed = pygame.Surface((w, h), pygame.SRCALPHA)
+        pygame.draw.polygon(dimmed, (10, 12, 18, 132), verts)
+        pair = (unexplored, dimmed)
+        self._fog_hex_cache[size] = pair
+        return pair
+
+    def _draw_fog_of_war(
+        self,
+        surface: pygame.Surface,
+        game: Game,
+        vis: set[Coord],
+        exp: set[Coord],
+    ) -> None:
+        """Cubre con velo de obsidiana los hexes inexplorados y atenúa los
+        explorados fuera de visión actual."""
+        unexplored_hex, dimmed_hex = self._fog_hex_surfaces()
+        assets = self.assets
+        half_w = assets.hex_surf_w // 2
+        half_h = assets.hex_surf_h // 2
+        xs, ys = self.visible_tiles(game)
+        for y in ys:
+            for x in xs:
+                pos = (x, y)
+                if pos in vis:
+                    continue
+                cx, cy = self.tile_center(pos)
+                blit_pos = (cx - half_w, cy - half_h)
+                if pos in exp:
+                    surface.blit(dimmed_hex, blit_pos)
+                else:
+                    surface.blit(unexplored_hex, blit_pos)
 
     def _ambient_overlay(self) -> pygame.Surface:
         """Overlay reutilizable con canal alfa para efectos ambientales livianos
@@ -622,7 +689,12 @@ class MapRenderer:
         surface.blit(text, (tx, ty))
 
     def _draw_sites(
-        self, surface: pygame.Surface, game: Game, *, anim_time: float = 0.0
+        self,
+        surface: pygame.Surface,
+        game: Game,
+        *,
+        anim_time: float = 0.0,
+        known: set[Coord] | None = None,
     ) -> None:
         ts = self.tile_size
         shadow = self._ground_shadow(ts * 0.74, ts * 0.24)
@@ -631,6 +703,8 @@ class MapRenderer:
         for kind, sites in (("fort", game.world.forts), ("town", game.world.towns)):
             icon = self.assets.icons[kind]
             for site in sites:
+                if known is not None and site.position not in known:
+                    continue
                 center = self.tile_center(site.position)
                 rect = self.tile_rect(site.position)
                 surface.blit(
@@ -703,7 +777,11 @@ class MapRenderer:
         surface.blit(overlay, self.area.topleft)
 
     def _draw_crosses(
-        self, surface: pygame.Surface, game: Game, hide_new: bool = False
+        self,
+        surface: pygame.Surface,
+        game: Game,
+        hide_new: bool = False,
+        known: set[Coord] | None = None,
     ) -> None:
         """Las cruces se desvanecen con la edad hasta que el core las purga
         (turnos_cruz): opacidad plena el turno siguiente a la muerte y un
@@ -712,6 +790,8 @@ class MapRenderer:
         cross = self.assets.icons["cross"]
         lifetime = game.config["turnos_cruz"]
         for x, y, died_turn in game.crosses:
+            if known is not None and (x, y) not in known:
+                continue
             if hide_new and died_turn >= game.turn - 1:
                 continue
             age = game.turn - died_turn
@@ -726,10 +806,20 @@ class MapRenderer:
         game: Game,
         selected_id: int | None,
         pending_paths: dict[int, list[Coord]],
+        *,
+        viewer_id: int | None = None,
+        vis: set[Coord] | None = None,
     ) -> None:
+        use_fog = game.fog_of_war and viewer_id is not None
         # Órdenes de turnos anteriores todavía en curso.
         for army in game.armies:
             if army.path and army.id not in pending_paths:
+                if (
+                    use_fog
+                    and viewer_id is not None
+                    and not is_army_visible(game, viewer_id, army, vis)
+                ):
+                    continue
                 self._draw_path(surface, army.position, army.path, theme.PATH_ONGOING)
         # Paths nuevos trazados este turno.
         for army_id, path in pending_paths.items():
@@ -745,11 +835,21 @@ class MapRenderer:
         game: Game,
         selected_id: int | None,
         pending_paths: dict[int, list[Coord]],
+        *,
+        viewer_id: int | None = None,
+        vis: set[Coord] | None = None,
     ) -> None:
         """Dibuja las insignias de fin de turno sobre rutas activas y pendientes
         (después de los ejércitos para que no queden tapadas en el blanco)."""
+        use_fog = game.fog_of_war and viewer_id is not None
         for army in game.armies:
             if army.path and army.id not in pending_paths:
+                if (
+                    use_fog
+                    and viewer_id is not None
+                    and not is_army_visible(game, viewer_id, army, vis)
+                ):
+                    continue
                 self._draw_turn_markers(
                     surface, army, army.path, game, active=army.id == selected_id
                 )
@@ -834,6 +934,7 @@ class MapRenderer:
             selected=selected,
             composition=army.composition,
             idle_bob=unit_idle_bob(army.id, anim_time),
+            stance=army.stance,
         )
 
     def draw_tile_rings(
@@ -960,6 +1061,7 @@ class MapRenderer:
         selected: bool = False,
         composition: dict[str, int] | None = None,
         idle_bob: float = 0.0,
+        stance: str = "normal",
     ) -> pygame.Rect:
         """Dibuja un ejército en `world_pos` (espacio continuo de hexes).
 
@@ -975,7 +1077,14 @@ class MapRenderer:
         surface.blit(shadow, shadow.get_rect(center=(cx, cy + int(ts * 0.24))))
         sprite = self._army_sprite(class_id, moving, anim_time, anim_seed, face_left)
         bob_px = 0 if moving else round(idle_bob)
-        surface.blit(sprite, sprite.get_rect(center=(cx, cy - int(ts * 0.04) - bob_px)))
+        sprite_pos = sprite.get_rect(center=(cx, cy - int(ts * 0.04) - bob_px))
+        if stance == "ambush":
+            prev_alpha = sprite.get_alpha()
+            sprite.set_alpha(180)
+            surface.blit(sprite, sprite_pos)
+            sprite.set_alpha(prev_alpha)
+        else:
+            surface.blit(sprite, sprite_pos)
 
         # Marco hexagonal del color del dueño (y dorado si está seleccionado).
         frame_r = max(3.0, hex_radius(ts) * 0.86)
@@ -985,6 +1094,9 @@ class MapRenderer:
             sel_r = max(4.0, hex_radius(ts) - 1.5)
             sel_poly = [(round(x), round(y)) for x, y in hex_vertices(cx, cy, sel_r)]
             pygame.draw.polygon(surface, theme.SELECTION, sel_poly, 3)
+
+        if stance != "normal":
+            self._draw_stance_badge(surface, rect, stance, ts)
 
         self._draw_count_badge(
             surface,
@@ -996,6 +1108,60 @@ class MapRenderer:
         if composition and ts >= 26:
             self._draw_composition_bar(surface, composition, cx, rect.bottom - 1, ts)
         return rect
+
+    @staticmethod
+    def _draw_stance_badge(
+        surface: pygame.Surface, rect: pygame.Rect, stance: str, ts: int
+    ) -> None:
+        """Insignia de postura táctica en la esquina superior izquierda del hex."""
+        r = max(6, min(11, int(ts * 0.20)))
+        bx = rect.x + r + 2
+        by = rect.y + r + 2
+        if stance == "entrench":
+            # Escudo de acero forjado.
+            pts = [
+                (bx - r + 1, by - r + 2),
+                (bx + r - 1, by - r + 2),
+                (bx + r - 1, by + 1),
+                (bx, by + r),
+                (bx - r + 1, by + 1),
+            ]
+            pygame.draw.polygon(surface, (112, 134, 162), pts)
+            pygame.draw.polygon(surface, (218, 232, 246), pts, 2)
+            pygame.draw.line(
+                surface, (218, 232, 246), (bx, by - r + 4), (bx, by + r - 2), 1
+            )
+        elif stance == "forced_march":
+            # Doble chevrón dorado (») sobre disco oscuro.
+            pygame.draw.circle(surface, (22, 18, 12), (bx, by), r)
+            pygame.draw.circle(surface, theme.GOLD_BRIGHT, (bx, by), r, 1)
+            span = max(3, r // 2)
+            for dx in (-span // 2 - 1, span // 2):
+                pygame.draw.lines(
+                    surface,
+                    theme.GOLD_BRIGHT,
+                    False,
+                    [
+                        (bx + dx - 2, by - span + 1),
+                        (bx + dx + 2, by),
+                        (bx + dx - 2, by + span - 1),
+                    ],
+                    2,
+                )
+        elif stance == "ambush":
+            # Insignia verde-esmeralda de sigilo (ojo / capucha).
+            pygame.draw.circle(surface, (12, 28, 26), (bx, by), r)
+            pygame.draw.circle(surface, (72, 214, 172), (bx, by), r, 1)
+            ew = max(4, r - 2)
+            eh = max(3, r // 2)
+            eye = [
+                (bx - ew, by),
+                (bx, by - eh),
+                (bx + ew, by),
+                (bx, by + eh),
+            ]
+            pygame.draw.polygon(surface, (96, 236, 192), eye, 1)
+            pygame.draw.circle(surface, (96, 236, 192), (bx, by), max(1, r // 4))
 
     def _draw_combat_preview(
         self,

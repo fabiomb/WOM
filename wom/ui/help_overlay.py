@@ -140,17 +140,20 @@ class HelpOverlay:
         left = pygame.Rect(panel.x + 36, top, 880, 560)
         right = pygame.Rect(left.right + col_gap, top, panel.right - 36 - (left.right + col_gap), 560)
 
-        # Tropas y "Cómo se gana" comparten la columna izquierda (las tropas
-        # dejan mucho hueco debajo); mapa+sitios quedan en la derecha. Así
-        # "Por dónde empezar" cabe a lo ancho debajo de ambas sin solaparse.
+        # Tropas, "Cómo se gana" y "Posturas y Niebla de guerra" comparten la
+        # columna izquierda; mapa+sitios quedan en la derecha. "Por dónde
+        # empezar" va a lo ancho debajo de ambas sin solaparse.
         bottom_left = self._draw_troops(surface, game, left)
         self._draw_map_and_sites(surface, game, right)
-        self._draw_victory(
-            surface, game, pygame.Rect(left.x, bottom_left + 22, left.width, 0)
+        bottom_victory = self._draw_victory(
+            surface, game, pygame.Rect(left.x, bottom_left + 14, left.width, 0)
+        )
+        self._draw_stances_and_fog(
+            surface, pygame.Rect(left.x, bottom_victory + 10, left.width, 0)
         )
 
         self._draw_start_here(
-            surface, pygame.Rect(panel.x + 36, top + 584, panel.width - 72, 0)
+            surface, pygame.Rect(panel.x + 36, top + 602, panel.width - 72, 0)
         )
 
     # --- secciones -----------------------------------------------------------
@@ -339,7 +342,7 @@ class HelpOverlay:
             y += SITE_SPRITE + 16
         return y
 
-    def _draw_victory(self, surface, game: Game, rect: pygame.Rect) -> None:
+    def _draw_victory(self, surface, game: Game, rect: pygame.Rect) -> int:
         y = self._section_title(surface, "Cómo se gana", rect.x, rect.y, rect.width)
         for mode, (name, desc) in VICTORY_LABELS.items():
             active = mode is game.victory_mode
@@ -353,7 +356,27 @@ class HelpOverlay:
                 )
             surface.blit(self.font.render(name, True, color), (rect.x + 22, y))
             surface.blit(self.small_font.render(desc, True, theme.TEXT_DIM), (rect.x + 150, y + 3))
-            y += 32
+            y += 28
+        return y
+
+    def _draw_stances_and_fog(self, surface, rect: pygame.Rect) -> int:
+        y = self._section_title(
+            surface, "Posturas (1–4) y Niebla de guerra", rect.x, rect.y, rect.width
+        )
+        rows = (
+            ("1 Normal:", "estándar   ·   2 Atrincherar: +25% defensa, inmóvil"),
+            ("3 Marcha forzada:", "+1 vel (-5 XP / -10 com)   ·   4 Emboscada: +20% en bosque/pantano"),
+            ("Niebla de guerra:", "Partisano +1 visión · Montaña/Colina +1 visión · Emboscada oculta hasta dist. 1"),
+        )
+        for label, desc in rows:
+            lbl = self.small_font.render(label, True, ACCENT)
+            surface.blit(lbl, (rect.x, y))
+            surface.blit(
+                self.small_font.render(desc, True, theme.TEXT_DIM),
+                (rect.x + lbl.get_width() + 8, y),
+            )
+            y += 24
+        return y
 
     def _draw_start_here(self, surface, rect: pygame.Rect) -> None:
         y = self._section_title(surface, "Por dónde empezar", rect.x, rect.y, rect.width)
@@ -373,7 +396,7 @@ class HelpOverlay:
         per_col = (len(steps) + 1) // 2
         for i, step in enumerate(steps):
             cx = rect.x + (i // per_col) * col_w
-            cy = y + (i % per_col) * 30
+            cy = y + (i % per_col) * 28
             surface.blit(self.font.render(step, True, theme.TEXT), (cx, cy))
 
     # --- helpers de datos ----------------------------------------------------

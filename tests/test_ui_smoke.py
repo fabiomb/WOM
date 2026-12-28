@@ -827,3 +827,180 @@ def test_intro_vacia_no_se_muestra(screen):
     assert not intro.handle_event(
         pygame.event.Event(pygame.MOUSEBUTTONDOWN, {"pos": (0, 0), "button": 1})
     )
+
+
+def test_posturas_por_hud_y_teclas_1_a_4(screen, game_screen):
+    """Seleccionar un ejército permite cambiar postura por píldora del HUD y
+    teclas 1..4; emboscada en llanura muestra aviso y atrincherar limpia la ruta."""
+    from wom.core.worldmap import Terrain
+
+    game = game_screen.game
+    army = game.armies_of(0)[0]
+    # Ubicar el ejército en una llanura libre (sin fuerte ni pueblo).
+    plains_tile = next(
+        (x, y)
+        for y in range(game.world.height)
+        for x in range(game.world.width)
+        if game.world.terrain_at((x, y)) is Terrain.PLAINS
+        and game.world.fort_at((x, y)) is None
+        and game.world.town_at((x, y)) is None
+        and game.army_at((x, y)) is None
+    )
+    army.position = plains_tile
+    _click(game_screen, game_screen.renderer.tile_center(army.position))
+    assert game_screen.selected_id == army.id
+
+    # Trazar una ruta pendiente para comprobar que Atrincherar la borra.
+    neighbor = next(
+        pos for pos in game.world.neighbors(army.position) if game.army_at(pos) is None
+    )
+    game_screen.pending_paths[army.id] = [neighbor]
+    game_screen.draw(screen)
+    assert set(game_screen.hud._stance_rects) == {
+        "normal", "entrench", "forced_march", "ambush"
+    }
+
+    # Click en Emboscada estando en llanura → inválida, muestra aviso y no cambia.
+    ambush_pt = game_screen.hud._stance_rects["ambush"].center
+    assert game_screen.hud.hit_stance(ambush_pt) == "ambush"
+    _click(game_screen, ambush_pt)
+    assert army.stance == "normal"
+    assert game_screen.notice is not None and "Emboscada" in game_screen.notice
+
+    # Click en Atrincherar → válida, aplica postura y borra el path pendiente.
+    entrench_pt = game_screen.hud._stance_rects["entrench"].center
+    _click(game_screen, entrench_pt)
+    assert army.stance == "entrench"
+    assert army.id not in game_screen.pending_paths
+    game_screen.draw(screen)
+
+    # Tecla 3 (Marcha forzada) y Tecla 1 (Normal).
+    game_screen.handle_event(pygame.event.Event(pygame.KEYDOWN, {"key": pygame.K_3}))
+    assert army.stance == "forced_march"
+    game_screen.draw(screen)
+    game_screen.handle_event(pygame.event.Event(pygame.KEYDOWN, {"key": pygame.K_1}))
+    assert army.stance == "normal"
+
+    # Tecla 4 en bosque (sin sitio) → emboscada válida y renderiza con insignia.
+    forest_tile = next(
+        (x, y)
+        for y in range(game.world.height)
+        for x in range(game.world.width)
+        if game.world.terrain_at((x, y)) in (Terrain.FOREST, Terrain.FOREST_LIGHT)
+        and game.world.fort_at((x, y)) is None
+        and game.world.town_at((x, y)) is None
+        and game.army_at((x, y)) is None
+    )
+    army.position = forest_tile
+    game_screen.handle_event(pygame.event.Event(pygame.KEYDOWN, {"key": pygame.K_4}))
+    assert army.stance == "ambush"
+    game_screen.draw(screen)
+
+
+def test_fog_of_war_render_y_oculta_preview_enemigo(screen):
+    """Con niebla de guerra activa, GameScreen renderiza mapa y minimapa sin
+    errores y no revela previsión de combate de enemigos ocultos."""
+    from wom.core.vision import is_army_visible
+
+    players = [
+        Player(0, "Humano", faction="guardia_hierro"),
+        Player(1, "AI", is_ai=True, faction="horda_carmesi"),
+    ]
+    game = Game.new(MapParams(seed=99), players, VictoryMode.TOTAL, fog_of_war=True)
+    gs = GameScreen(game, human_id=0, ai_level="facil")
+
+    human_army = game.armies_of(0)[0]
+    enemy_army = game.armies_of(1)[0]
+    assert not is_army_visible(game, 0, enemy_army)
+
+    # Seleccionar ejército propio y apuntar el hover sobre el enemigo oculto.
+    gs.selected_id = human_army.id
+    gs._hover_tile = enemy_army.position
+    preview, target = gs._compute_combat_preview(animating=False)
+    assert preview is None and target is None
+
+    # Render completo (mapa + fog cache + minimapa + HUD con facción + ayuda F1).
+    gs.draw(screen)
+    assert gs.renderer.tile_size in gs.renderer._fog_hex_cache
+    gs.help.toggle()
+    gs.draw(screen)
+
+
+def test_menu_faccion_y_niebla_crean_partida(screen):
+    """El menú permite elegir facción y niebla de guerra; `new_game` reparte
+    facciones distintas a las IAs y habilita `fog_of_war`."""
+    from wom.core.config import load_factions
+    from wom.ui.app import new_game
+
+    factions = list(load_factions())
+    menu = MenuScreen(default_ai_level="facil")
+    menu.draw(screen)
+    _click_menu(menu, "new")
+    menu.draw(screen)
+    _click_menu(menu, "n_opponents")  # 1 → 2 rivales
+    _click_menu(menu, "faction")      # "" → primera facción
+    _click_menu(menu, "fog_of_war")   # False → True
+    menu.draw(screen)
+    _click_menu(menu, "start")
+
+    choice = menu.take_action()
+    assert isinstance(choice, NewGameChoice)
+    assert choice.faction == factions[0]
+    assert choice.fog_of_war is True
+
+    game = new_game(choice)
+    assert game.fog_of_war is True
+    assert game.players[0].faction == factions[0]
+    ai_factions = [p.faction for p in game.players[1:]]
+    assert all(f and f != choice.faction for f in ai_factions)
+    assert len(set(ai_factions)) == len(ai_factions)
+
+
+def test_editor_y_multijugador_niebla_de_guerra(screen, tmp_path):
+    """SaveForm del editor y reglas de host en MultiplayerScreen exponen el
+    toggle de niebla de guerra y lo propagan a ScenarioDoc / MatchRules."""
+    from wom.persistence.scenario import load_scenario
+    from wom.ui.editor_screen import EditorScreen
+    from wom.ui.multiplayer_screen import MultiplayerScreen
+
+    editor = EditorScreen(size="chico")
+    editor.draw(screen)
+    _click_editor_btn(editor, "metadata")
+    assert editor.save_form is not None
+    editor.save_form.draw(screen)
+    fog_rect = editor.save_form._buttons["fog_of_war"]
+    editor.handle_event(
+        pygame.event.Event(pygame.MOUSEBUTTONDOWN, {"pos": fog_rect.center, "button": 1})
+    )
+    assert editor.save_form.fog_of_war is True
+    accept_rect = editor.save_form._buttons["accept"]
+    editor.handle_event(
+        pygame.event.Event(pygame.MOUSEBUTTONDOWN, {"pos": accept_rect.center, "button": 1})
+    )
+    assert editor.doc_meta["fog_of_war"] is True
+    doc = editor._build_doc()
+    assert doc.fog_of_war is True
+    saved = tmp_path / "fow_map.wom"
+    from wom.persistence.scenario import save_scenario
+    save_scenario(doc, name="fow_map", directory=tmp_path)
+    loaded = load_scenario(saved)
+    assert loaded.fog_of_war is True
+
+    mp = MultiplayerScreen()
+    mp.mode = "create"
+    mp.draw(screen)
+    fog_btn = mp._buttons["fog_of_war"]
+    mp.handle_event(
+        pygame.event.Event(pygame.MOUSEBUTTONDOWN, {"pos": fog_btn.center, "button": 1})
+    )
+    assert mp.fog_of_war is True
+    setup = mp._setup_provider(["Host", "Invitado"])
+    assert setup.rules["fog_of_war"] is True
+    assert mp._host_game is not None and mp._host_game.fog_of_war is True
+
+
+def _click_editor_btn(editor, bid: str) -> None:
+    pt = editor._buttons[bid].center
+    editor.handle_event(
+        pygame.event.Event(pygame.MOUSEBUTTONDOWN, {"pos": pt, "button": 1})
+    )

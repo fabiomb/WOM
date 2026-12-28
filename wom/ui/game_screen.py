@@ -39,6 +39,7 @@ import random
 import pygame
 
 from wom.ai.ai_player import AIPlayer, choose_personality
+from wom.core.army import STANCE_LABELS
 from wom.core.combat_preview import BattlePreview, predict_battle
 from wom.core.config import load_ai_personalities
 from wom.core.game import Game
@@ -48,11 +49,13 @@ from wom.core.orders import (
     CreateArmyOrder,
     MoveOrder,
     Order,
+    SetStanceOrder,
     SplitArmyOrder,
     TransferTroopsOrder,
 )
 from wom.core.pathfind import army_terrain_costs, shortest_path
 from wom.core.victory import VictoryResult
+from wom.core.vision import is_army_visible, visible_hexes
 from wom.core.worldmap import Coord
 from wom.persistence.savegame import save_game
 from wom.ui import chrome, fonts, scale, theme
@@ -72,6 +75,13 @@ from wom.ui.scenario_intro_overlay import ScenarioIntroOverlay
 from wom.ui.vfx import VfxSystem
 
 DOUBLE_CLICK_MS = 400  # ventana del doble click que fija la ruta
+
+_STANCE_KEYS: dict[int, str] = {
+    pygame.K_1: "normal",
+    pygame.K_2: "entrench",
+    pygame.K_3: "forced_march",
+    pygame.K_4: "ambush",
+}
 
 
 class GameScreen:
@@ -404,6 +414,11 @@ class GameScreen:
             self.save()
         elif event.type == pygame.KEYDOWN and event.key == pygame.K_d:
             self._open_split()
+        elif event.type == pygame.KEYDOWN and event.key in _STANCE_KEYS:
+            if self.selected_id is not None:
+                army = self.game.army_by_id(self.selected_id)
+                if army is not None and army.owner == self.human_id:
+                    self._apply_stance(army, _STANCE_KEYS[event.key])
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             if pygame.key.get_mods() & pygame.KMOD_SHIFT:
                 self._shift_click(event.pos)
@@ -461,6 +476,13 @@ class GameScreen:
             if self.renderer.camera.zoomed:
                 self.renderer.center_on(mm_coord)
             return
+        if self.selected_id is not None:
+            stance = self.hud.hit_stance(point)
+            if stance is not None:
+                army = self.game.army_by_id(self.selected_id)
+                if army is not None and army.owner == self.human_id:
+                    self._apply_stance(army, stance)
+                return
         if self.hud.hit_ui(point):
             return
         tile = self.renderer.screen_to_tile(point, self.game)
@@ -712,6 +734,35 @@ class GameScreen:
         self.notice = text
         self.notice_until = pygame.time.get_ticks() + 3000
 
+    def _show_notice(self, text: str) -> None:
+        """Alias de `_notify` para avisos de validación al jugador."""
+        self._notify(text)
+
+    def _apply_stance(self, army, stance: str) -> None:
+        """Valida y aplica (o encola en red) una postura táctica para `army`."""
+        ok, reason = self.game.can_set_stance(army, stance)
+        if not ok:
+            self._show_notice(reason)
+            return
+        if self.sound is not None:
+            self.sound.play("ui_click")
+        label = STANCE_LABELS.get(stance, stance)
+        if self.net is not None:
+            self.pending_reorg = [
+                o
+                for o in self.pending_reorg
+                if not (isinstance(o, SetStanceOrder) and o.army_id == army.id)
+            ]
+            self.pending_reorg.append(SetStanceOrder(army.id, stance))
+            if stance in ("entrench", "ambush"):
+                self.pending_paths.pop(army.id, None)
+            self._show_notice(f"Postura encolada: {label}")
+            return
+        self.game.set_stance(army.id, stance)
+        if stance in ("entrench", "ambush"):
+            self.pending_paths.pop(army.id, None)
+        self._show_notice(f"Postura: {label}")
+
     # --- chat (modo red) -------------------------------------------------------
 
     def _handle_chat(self, event: pygame.event.Event) -> bool:
@@ -858,6 +909,8 @@ class GameScreen:
         battle = build_tactical_battle(
             attacker, defender, self.game.world, self.game.classes,
             self.game.config["batalla"], random.Random(),
+            attacker_faction=self.game.faction_of(attacker.owner),
+            defender_faction=self.game.faction_of(defender.owner),
         )
         enemy_owner = (
             defender.owner if attacker.owner == self.human_id else attacker.owner
@@ -1126,18 +1179,28 @@ class GameScreen:
         target: Coord | None = None
         from_hover = False
 
+        vis = (
+            visible_hexes(self.game, self.human_id) if self.game.fog_of_war else None
+        )
+
         if self._hover_tile is not None:
             occ = self.game.army_at(self._hover_tile)
             if occ is not None and occ.owner != self.human_id:
-                defender = occ
-                target = occ.position
-                from_hover = True
+                if not self.game.fog_of_war or is_army_visible(
+                    self.game, self.human_id, occ, vis
+                ):
+                    defender = occ
+                    target = occ.position
+                    from_hover = True
 
         if defender is None and pending:
             occ = self.game.army_at(pending[-1])
             if occ is not None and occ.owner != self.human_id:
-                defender = occ
-                target = pending[-1]
+                if not self.game.fog_of_war or is_army_visible(
+                    self.game, self.human_id, occ, vis
+                ):
+                    defender = occ
+                    target = pending[-1]
 
         if defender is None or target is None:
             self._preview_cache = None
@@ -1148,9 +1211,11 @@ class GameScreen:
             attacker.id,
             attacker.position,
             attacker.total_troops,
+            attacker.stance,
             defender.id,
             defender.position,
             defender.total_troops,
+            defender.stance,
             tuple(pending),
             target,
             from_hover,
@@ -1185,6 +1250,8 @@ class GameScreen:
             self.game.classes,
             self.game.config["batalla"],
             attack_from=attack_from,
+            attacker_faction=self.game.faction_of(attacker.owner),
+            defender_faction=self.game.faction_of(defender.owner),
         )
         result = (preview, target)
         self._preview_cache = (cache_key, result)
@@ -1228,6 +1295,7 @@ class GameScreen:
             hover_tile=self._hover_tile,
             combat_preview=combat_preview,
             preview_target=preview_target,
+            viewer_id=self.human_id,
         )
         if animating:
             self._dust_accum += dt
@@ -1249,9 +1317,19 @@ class GameScreen:
                 self._emit_reveal_vfx()
 
             clash_end = self.animation.move_duration + self.animation.clash_duration
+            anim_vis = (
+                visible_hexes(self.game, self.human_id) if self.game.fog_of_war else None
+            )
             self.renderer._shake_offset = self.vfx.shake.offset()
             try:
                 for motion, pos in self.animation.positions(elapsed):
+                    live = self.game.army_by_id(motion.army_id)
+                    if anim_vis is not None and motion.owner != self.human_id:
+                        if live is not None:
+                            if not is_army_visible(self.game, self.human_id, live, anim_vis):
+                                continue
+                        elif motion.waypoints[-1] not in anim_vis:
+                            continue
                     # `moving` activa el ciclo de caminata mientras el ejército
                     # avanza (pos difiere de su origen en espacio continuo);
                     # `face_left` espeja el sprite si el recorrido va hacia la izq.
@@ -1276,7 +1354,6 @@ class GameScreen:
                         self.vfx.emit_dust(
                             px, py + int(self.renderer.tile_size * 0.24), count=2
                         )
-                    live = self.game.army_by_id(motion.army_id)
                     comp = (
                         motion.composition
                         if not revealed or live is None
@@ -1286,6 +1363,7 @@ class GameScreen:
                         surface, motion.owner, motion.class_id, motion.troops, pos,
                         moving=moving, anim_time=elapsed, anim_seed=motion.army_id,
                         face_left=face_left, composition=comp,
+                        stance=live.stance if live is not None else "normal",
                     )
                 for point, intensity in self.animation.clash_effects(elapsed):
                     self.renderer.draw_clash(surface, point, intensity)

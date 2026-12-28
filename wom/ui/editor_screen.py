@@ -127,6 +127,7 @@ class EditorScreen:
             "description": "",
             "victory_mode": VictoryMode.TOTAL,
             "ai_level": "medio",
+            "fog_of_war": False,
         }
         self.doc_image: bytes | None = None
 
@@ -385,6 +386,7 @@ class EditorScreen:
             "description": "",
             "victory_mode": VictoryMode.TOTAL,
             "ai_level": "medio",
+            "fog_of_war": False,
         }
         self.doc_image = None
 
@@ -458,6 +460,7 @@ class EditorScreen:
                 "description": doc.description,
                 "victory_mode": doc.victory_mode,
                 "ai_level": doc.ai_level,
+                "fog_of_war": doc.fog_of_war,
             }
             self.doc_image = doc.image_bytes
             self._notify(f"Cargado: {Path(result).stem}")
@@ -480,6 +483,7 @@ class EditorScreen:
             "description": form.fields["description"].strip(),
             "victory_mode": form.victory_mode,
             "ai_level": form.ai_level,
+            "fog_of_war": form.fog_of_war,
         }
         image_path = form.fields["image_path"].strip()
         if image_path:
@@ -532,6 +536,7 @@ class EditorScreen:
             victory_mode=self.doc_meta["victory_mode"],
             ai_level=self.doc_meta["ai_level"],
             image_bytes=self.doc_image,
+            fog_of_war=bool(self.doc_meta.get("fog_of_war", False)),
         )
 
     def _save_to(self, path: Path | None) -> None:
@@ -869,6 +874,7 @@ class SaveForm:
         }
         self.victory_mode = meta.get("victory_mode", VictoryMode.TOTAL)
         self.ai_level = meta.get("ai_level", "medio")
+        self.fog_of_war = bool(meta.get("fog_of_war", False))
         self.active: str | None = "title"
         self.title_font = fonts.display(22, bold=True)
         self.font = fonts.ui(19, bold=True)
@@ -936,6 +942,8 @@ class SaveForm:
                     self.ai_level = AI_LEVELS[
                         (AI_LEVELS.index(self.ai_level) + 1) % len(AI_LEVELS)
                     ]
+                elif key == "fog_of_war":
+                    self.fog_of_war = not self.fog_of_war
                 elif key.startswith("field:"):
                     self.active = key.split(":", 1)[1]
                 return None
@@ -946,7 +954,7 @@ class SaveForm:
         overlay = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
         overlay.fill(theme.GAMEOVER_BG)
         surface.blit(overlay, (0, 0))
-        box = pygame.Rect(0, 0, 640, 600)
+        box = pygame.Rect(0, 0, 640, 646)
         box.center = surface.get_rect().center
         chrome.draw_panel(
             surface, box,
@@ -985,6 +993,7 @@ class SaveForm:
         for key, label in (
             ("victory", f"Victoria:  {VICTORY_LABELS[self.victory_mode]}"),
             ("ai", f"Nivel de IA rival:  {self.ai_level}"),
+            ("fog_of_war", f"Niebla de guerra:  {'Sí' if self.fog_of_war else 'No'}"),
         ):
             rect = pygame.Rect(box.x + 26, y, box.width - 52, 36)
             chrome.draw_button(

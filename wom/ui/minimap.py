@@ -19,6 +19,7 @@ from wom.core.hexgrid import (
     hex_vertices,
     pixel_to_hex,
 )
+from wom.core.vision import is_army_visible, visible_hexes
 from wom.core.worldmap import BRIDGE_TERRAINS, Coord, Terrain, WorldMap
 from wom.ui import chrome, theme
 
@@ -43,6 +44,7 @@ class HexMinimap:
     def __init__(self) -> None:
         self._cache_key: tuple | None = None
         self._terrain_surf: pygame.Surface | None = None
+        self._fog_surf: pygame.Surface | None = None
 
     @staticmethod
     def _layout(
@@ -116,6 +118,7 @@ class HexMinimap:
         *,
         selected_id: int | None = None,
         renderer=None,
+        viewer_id: int | None = None,
     ) -> None:
         """Dibuja el minimapa en `rect` con terreno, sitios, ejércitos y viewport."""
         if rect.width <= 10 or rect.height <= 10:
@@ -126,17 +129,30 @@ class HexMinimap:
         terrain_surf = self._get_terrain_surface(inner, ox, oy, hex_w, world)
         surface.blit(terrain_surf, inner.topleft)
 
-        # Pueblos: puntos discretos con borde oscuro.
+        use_fog = game.fog_of_war and viewer_id is not None
+        vis: set[Coord] | None = (
+            visible_hexes(game, viewer_id) if use_fog and viewer_id is not None else None
+        )
+        exp: set[Coord] = (
+            game.explored.get(viewer_id, set()) if use_fog and viewer_id is not None else set()
+        )
+        known: set[Coord] | None = (exp | vis) if (use_fog and vis is not None) else None
+
+        # Pueblos: puntos discretos con borde oscuro (solo en hexes conocidos).
         town_r = max(2, round(hex_w * 0.28))
         for town in world.towns:
+            if known is not None and town.position not in known:
+                continue
             cx, cy = hex_to_pixel(town.position, (ox, oy), hex_w)
             center = (round(cx), round(cy))
             pygame.draw.circle(surface, (10, 10, 14), center, town_r + 1)
             pygame.draw.circle(surface, theme.player_color(town.owner), center, town_r)
 
-        # Fuertes: rombos heráldicos con contorno dorado/hierro.
+        # Fuertes: rombos heráldicos con contorno dorado/hierro (solo conocidos).
         fort_r = max(3, round(hex_w * 0.48))
         for fort in world.forts:
+            if known is not None and fort.position not in known:
+                continue
             cx, cy = hex_to_pixel(fort.position, (ox, oy), hex_w)
             ix, iy = round(cx), round(cy)
             diamond = [
@@ -149,9 +165,41 @@ class HexMinimap:
             rim = theme.GOLD_BRIGHT if fort.owner >= 0 else theme.BORDER_IRON
             pygame.draw.polygon(surface, rim, diamond, 1)
 
+        # Velo de niebla de guerra: oculta inexplorados y atenúa explorados sin visión.
+        if use_fog and vis is not None:
+            if self._fog_surf is None or self._fog_surf.get_size() != inner.size:
+                self._fog_surf = pygame.Surface(inner.size, pygame.SRCALPHA)
+            else:
+                self._fog_surf.fill((0, 0, 0, 0))
+            local_origin = (ox - inner.x, oy - inner.y)
+            r = hex_radius(hex_w)
+            draw_poly = hex_w >= 4.0
+            for y in range(world.height):
+                for x in range(world.width):
+                    pos = (x, y)
+                    if pos in vis:
+                        continue
+                    color = (10, 12, 18, 136) if pos in exp else (8, 9, 13, 245)
+                    cx, cy = hex_to_pixel(pos, local_origin, hex_w)
+                    if draw_poly:
+                        verts = hex_vertices(cx, cy, r + 0.6)
+                        pygame.draw.polygon(self._fog_surf, color, verts)
+                    else:
+                        w = max(2, int(hex_w + 1))
+                        pygame.draw.rect(
+                            self._fog_surf, color, (int(cx - w / 2), int(cy - w / 2), w, w)
+                        )
+            surface.blit(self._fog_surf, inner.topleft)
+
         # Ejércitos: círculos brillantes del color del dueño (+ anillo dorado al seleccionado).
         army_r = max(3, round(hex_w * 0.36))
         for army in game.armies:
+            if (
+                use_fog
+                and viewer_id is not None
+                and not is_army_visible(game, viewer_id, army, vis)
+            ):
+                continue
             cx, cy = hex_to_pixel(army.position, (ox, oy), hex_w)
             center = (round(cx), round(cy))
             pygame.draw.circle(surface, (8, 8, 12), center, army_r + 1)

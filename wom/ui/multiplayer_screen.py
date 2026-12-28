@@ -213,6 +213,7 @@ class MultiplayerScreen:
         self.map_size = "medio"
         self.n_players = 2  # total de jugadores (2..MAX_PLAYERS)
         self.tactical_mode = TACTICAL_OFF  # zoom de batalla en red
+        self.fog_of_war = False  # niebla de guerra opcional
 
         # Estado de red.
         self.role: str | None = None
@@ -283,15 +284,17 @@ class MultiplayerScreen:
         width, height, forts, towns = MAP_SIZES[self.map_size]
         forts = max(forts, self.n_players)  # un fuerte inicial por jugador
         players = [Player(i, names[i]) for i in range(self.n_players)]
-        game = Game.new(
-            MapParams(width, height, forts, towns, n_players=self.n_players),
-            players,
-            self.victory_mode,
-        )
         self._host_rules = MatchRules(
             turn_seconds=int(self.f_turnsecs.value or 0),
             max_turns=int(self.f_maxturns.value or 50),
             tactical_mode=self.tactical_mode,
+            fog_of_war=self.fog_of_war,
+        )
+        game = Game.new(
+            MapParams(width, height, forts, towns, n_players=self.n_players),
+            players,
+            self.victory_mode,
+            fog_of_war=self._host_rules.fog_of_war,
         )
         # El tope de turnos se hornea en el estado (viaja en el to_dict y lo
         # evalúa el core de forma idéntica en todos los clientes).
@@ -445,6 +448,8 @@ class MultiplayerScreen:
             self.map_size = _next(list(MAP_SIZES), self.map_size)
         elif hit == "tactical_mode":
             self.tactical_mode = _next(list(TACTICAL_MODES), self.tactical_mode)
+        elif hit == "fog_of_war":
+            self.fog_of_war = not self.fog_of_war
         elif hit == "host_start":
             self._start_hosting()
         elif hit == "connect_start":
@@ -654,32 +659,36 @@ class MultiplayerScreen:
 
     def _draw_create(self, surface: pygame.Surface, area: pygame.Rect) -> None:
         col = self._col(area, 480)
-        y = col.y + 4
-        y = self._field(surface, "name", "Tu nombre", self.f_name, col, y)
+        y = col.y + 2
+        y = self._field(surface, "name", "Tu nombre", self.f_name, col, y, compact=True)
         width, height, _f, _t = MAP_SIZES[self.map_size]
         y = self._button(
-            surface, "n_players", f"Jugadores:  {self.n_players}", col, y, option=True,
+            surface, "n_players", f"Jugadores:  {self.n_players}", col, y, option=True, compact=True,
         )
         y = self._button(
             surface, "victory",
-            f"Victoria:  {VICTORY_LABELS[self.victory_mode]}", col, y, option=True,
+            f"Victoria:  {VICTORY_LABELS[self.victory_mode]}", col, y, option=True, compact=True,
         )
         y = self._button(
             surface, "map_size", f"Mapa:  {self.map_size} ({width}x{height})",
-            col, y, option=True,
+            col, y, option=True, compact=True,
         )
         y = self._button(
             surface, "tactical_mode",
-            f"Zoom de batalla:  {TACTICAL_LABELS[self.tactical_mode]}", col, y, option=True,
+            f"Zoom de batalla:  {TACTICAL_LABELS[self.tactical_mode]}", col, y, option=True, compact=True,
         )
-        y = self._field(surface, "maxturns", "Turnos máximos", self.f_maxturns, col, y)
+        y = self._button(
+            surface, "fog_of_war",
+            f"Niebla de guerra:  {'Sí' if self.fog_of_war else 'No'}", col, y, option=True, compact=True,
+        )
+        y = self._field(surface, "maxturns", "Turnos máximos", self.f_maxturns, col, y, compact=True)
         y = self._field(
             surface, "turnsecs", "Segundos por turno (0 = sin límite)",
-            self.f_turnsecs, col, y,
+            self.f_turnsecs, col, y, compact=True,
         )
-        y = self._field(surface, "hostport", "Puerto", self.f_hostport, col, y)
-        y = self._button(surface, "host_start", "Esperar conexiones", col, y + 6, bordered=True)
-        self._button(surface, "back", "Volver (ESC)", col, y)
+        y = self._field(surface, "hostport", "Puerto", self.f_hostport, col, y, compact=True)
+        y = self._button(surface, "host_start", "Esperar conexiones", col, y + 4, bordered=True, compact=True)
+        self._button(surface, "back", "Volver (ESC)", col, y, compact=True)
 
     def _draw_connect(self, surface: pygame.Surface, area: pygame.Rect) -> None:
         col = self._col(area, 480)
@@ -858,16 +867,24 @@ class MultiplayerScreen:
         return self.session is not None and pid == self.session.human_id
 
     def _button(
-        self, surface, bid, label, area, y, option: bool = False, bordered: bool = False
+        self,
+        surface,
+        bid,
+        label,
+        area,
+        y,
+        option: bool = False,
+        bordered: bool = False,
+        compact: bool = False,
     ) -> int:
         """Botón en estilo "tinta" sobre el pergamino: las opciones cíclicas son
         filas de texto con realce al pasar el mouse; las acciones (`bordered`)
         llevan marco de tinta para destacar. Degrada a botones rellenos sin el
         fondo de pergamino."""
         if option:
-            rect = pygame.Rect(0, 0, area.width - 8, 36)
+            rect = pygame.Rect(0, 0, area.width - 8, 28 if compact else 36)
         else:
-            rect = pygame.Rect(0, 0, min(360, area.width - 8), 46)
+            rect = pygame.Rect(0, 0, min(360, area.width - 8), 38 if compact else 46)
         rect.centerx = area.centerx
         rect.y = y
         over = rect.collidepoint(scale.mouse_pos())
@@ -894,14 +911,17 @@ class MultiplayerScreen:
                 primary=(bordered or not option),
             )
         self._buttons[bid] = rect
-        return rect.bottom + (8 if self._on_scroll else 12)
+        gap = (4 if compact else 8) if self._on_scroll else (6 if compact else 12)
+        return rect.bottom + gap
 
-    def _field(self, surface, fid, label, field: TextField, area, y) -> int:
+    def _field(self, surface, fid, label, field: TextField, area, y, compact: bool = False) -> int:
         pad = 20
         cap_color = INK_DIM if self._on_scroll else theme.TEXT_DIM
         caption = self.small_font.render(label, True, cap_color)
         surface.blit(caption, (area.x + pad, y))
-        rect = pygame.Rect(area.x + pad, y + 20, area.width - 2 * pad, 30)
+        field_y = y + (18 if compact else 20)
+        field_h = 26 if compact else 30
+        rect = pygame.Rect(area.x + pad, field_y, area.width - 2 * pad, field_h)
         focused = self.focused == fid
         if self._on_scroll:
             overlay = pygame.Surface(rect.size, pygame.SRCALPHA)
@@ -927,4 +947,4 @@ class MultiplayerScreen:
         text = self.field_font.render(shown, True, txt_color)
         surface.blit(text, (rect.x + 10, rect.y + (rect.height - text.get_height()) // 2))
         self._fields[fid] = rect
-        return rect.bottom + 10
+        return rect.bottom + (5 if compact else 10)

@@ -12,7 +12,7 @@ from __future__ import annotations
 import pygame
 
 from wom.ai.ai_player import AIPlayer, choose_personality
-from wom.core.config import load_ai_personalities
+from wom.core.config import load_ai_personalities, load_factions
 from wom.core.game import Game, Player
 from wom.core.victory import VictoryMode
 from wom.net.lockstep import NetGame
@@ -57,6 +57,21 @@ def _event_to_overlay(current, overlay, event) -> bool:
     return True
 
 
+def _assign_factions(players: list[Player], human_faction: str) -> None:
+    """Asigna la facción del jugador humano y reparte las facciones restantes
+    de forma determinista y distinta entre las IAs (cuando el humano eligió una)."""
+    if not players:
+        return
+    players[0].faction = human_faction
+    if not human_faction:
+        return
+    remaining = [fid for fid in load_factions() if fid != human_faction]
+    if not remaining:
+        return
+    for idx, player in enumerate(players[1:]):
+        player.faction = remaining[idx % len(remaining)]
+
+
 def new_game(choice: NewGameChoice) -> Game:
     """Crea una partida humano vs AI según lo elegido en el menú.
 
@@ -67,15 +82,24 @@ def new_game(choice: NewGameChoice) -> Game:
     """
     if choice.map_path is not None:
         doc = load_scenario(choice.map_path)
+        players = _players_for_map(doc, choice.ai_levels)
+        _assign_factions(players, choice.faction)
         return build_game(
             doc,
-            players=_players_for_map(doc, choice.ai_levels),
+            players=players,
             victory_mode=choice.victory_mode,
+            fog_of_war=choice.fog_of_war,
         )
     players = [Player(HUMAN_ID, "Jugador")]
     for i, level in enumerate(choice.ai_levels, start=1):
         players.append(Player(i, f"IA {i} ({level})", is_ai=True, ai_level=level))
-    return Game.new(choice.map_params(), players, choice.victory_mode)
+    _assign_factions(players, choice.faction)
+    return Game.new(
+        choice.map_params(),
+        players,
+        choice.victory_mode,
+        fog_of_war=choice.fog_of_war,
+    )
 
 
 def _players_for_map(doc, ai_levels: tuple[str, ...]) -> list[Player]:

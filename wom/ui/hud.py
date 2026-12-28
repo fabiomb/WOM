@@ -44,6 +44,13 @@ _VICTORY_BADGES = {
     VictoryMode.TIME: "LÍMITE DE TURNOS",
 }
 
+_STANCE_PILLS: tuple[tuple[str, str], ...] = (
+    ("normal", "1 Normal"),
+    ("entrench", "2 Atrinch."),
+    ("forced_march", "3 M. Forz."),
+    ("ambush", "4 Embosc."),
+)
+
 
 class Hud:
     def __init__(self, rect: pygame.Rect, human_id: int = 0, net_mode: bool = False):
@@ -57,6 +64,7 @@ class Hud:
         self.font = fonts.ui(19, bold=True)
         self.small_font = fonts.ui(16, bold=False)
         self.tiny_font = fonts.ui(14, bold=True)
+        self.stance_font = fonts.ui(13, bold=True)
         self.btn_font = fonts.display(15, bold=True)
         self.top_btn_font = fonts.ui(16, bold=True)
         self.result_title_font = fonts.display(72, bold=True)
@@ -74,6 +82,7 @@ class Hud:
         self._create_button_visible = False
         self._split_button_visible = False
         self._army_row_rects: list[tuple[pygame.Rect, int]] = []
+        self._stance_rects: dict[str, pygame.Rect] = {}
 
         self._compute_layout()
 
@@ -195,6 +204,13 @@ class Hud:
     def hit_split(self, point: tuple[int, int]) -> bool:
         return self._split_button_visible and self.split_button.collidepoint(point)
 
+    def hit_stance(self, point: tuple[int, int]) -> str | None:
+        """Devuelve el id de postura si `point` cayó sobre una píldora de postura."""
+        for stance, rect in self._stance_rects.items():
+            if rect.collidepoint(point):
+                return stance
+        return None
+
     def hit_chat_input(self, point: tuple[int, int]) -> bool:
         return self.net_mode and self.chat_input.collidepoint(point)
 
@@ -246,6 +262,7 @@ class Hud:
 
         # 3. Zona izquierda: selección contextual (ejército / fuerte / lista).
         self._army_row_rects = []
+        self._stance_rects = {}
         if is_over:
             self._create_button_visible = False
             self._split_button_visible = False
@@ -363,7 +380,7 @@ class Hud:
         players = game.players[:4]
         if players and avail_w >= 180:
             gap = 10
-            pill_w = min(270, (avail_w - gap * (len(players) - 1)) // len(players))
+            pill_w = min(310, (avail_w - gap * (len(players) - 1)) // len(players))
             if pill_w >= 110:
                 total_w = pill_w * len(players) + gap * (len(players) - 1)
                 px = center_left + max(0, (avail_w - total_w) // 2)
@@ -426,14 +443,25 @@ class Hud:
         tx = rect.x + 34
         max_w = rect.right - tx - 8
         name_col = theme.player_color(player.id)
-        line1 = self._fit(
-            f"{player.name} · {troops} trp ({len(armies)})", self.tiny_font, max_w
-        )
-        line2 = self._fit(
-            f"{forts}F {towns}P · com {player.food} · -{player.troops_lost}",
-            self.tiny_font,
-            max_w,
-        )
+        faction_obj = game.factions.get(player.faction) if player.faction else None
+        if faction_obj is not None:
+            line1 = self._fit(
+                f"{player.name} · {faction_obj.nombre}", self.tiny_font, max_w
+            )
+            line2 = self._fit(
+                f"{troops} trp ({len(armies)}) · {forts}F {towns}P · com {player.food}",
+                self.tiny_font,
+                max_w,
+            )
+        else:
+            line1 = self._fit(
+                f"{player.name} · {troops} trp ({len(armies)})", self.tiny_font, max_w
+            )
+            line2 = self._fit(
+                f"{forts}F {towns}P · com {player.food} · -{player.troops_lost}",
+                self.tiny_font,
+                max_w,
+            )
         chrome.draw_text_shadow(surface, line1, self.tiny_font, (tx, rect.y + 4), name_col)
         chrome.draw_text_shadow(surface, line2, self.tiny_font, (tx, rect.y + 21), theme.TEXT_DIM)
 
@@ -517,7 +545,7 @@ class Hud:
             surface,
             f"EJÉRCITO #{army.id}",
             self.heading_font,
-            (mid_x, panel.y + 12),
+            (mid_x, panel.y + 8),
             theme.GOLD_BRIGHT,
         )
         speed = army.speed(game.classes)
@@ -525,13 +553,15 @@ class Hud:
             surface,
             f"Vel {speed} · {army.total_troops} trp",
             self.tiny_font,
-            (mid_right, panel.y + 22),
+            (mid_right, panel.y + 18),
             theme.TEXT_DIM,
             midright=True,
         )
 
-        # Barra de Moral (XP).
-        xp_bar = pygame.Rect(mid_x, panel.y + 42, mid_w, 22)
+        # Barras de Moral (XP) y Suministros (Comida) lado a lado.
+        bar_gap = 8
+        half_w = max(56, (mid_w - bar_gap) // 2)
+        xp_bar = pygame.Rect(mid_x, panel.y + 34, half_w, 22)
         xp_col = theme.BAR_LOW if army.xp < 35 else theme.BAR_XP
         chrome.draw_bar(
             surface,
@@ -542,8 +572,7 @@ class Hud:
             font=self.tiny_font,
         )
 
-        # Barra de Suministros (Comida).
-        food_bar = pygame.Rect(mid_x, panel.y + 70, mid_w, 22)
+        food_bar = pygame.Rect(xp_bar.right + bar_gap, panel.y + 34, mid_right - (xp_bar.right + bar_gap), 22)
         food_col = theme.BAR_LOW if army.food < 30 else theme.BAR_FOOD
         chrome.draw_bar(
             surface,
@@ -554,15 +583,67 @@ class Hud:
             font=self.tiny_font,
         )
 
-        chrome.draw_divider(surface, mid_x, mid_right, panel.y + 100)
+        # Fila compacta de 4 píldoras de postura táctica (1..4).
+        self._draw_stance_pills(
+            surface, game, army, pygame.Rect(mid_x, panel.y + 62, mid_w, 28), mouse
+        )
+
+        chrome.draw_divider(surface, mid_x, mid_right, panel.y + 98)
 
         # Fila horizontal limpia con todas las clases presentes (ícono + conteo).
         self._draw_composition_row(
             surface,
             game,
             army.composition,
-            pygame.Rect(mid_x, panel.y + 108, mid_w, 34),
+            pygame.Rect(mid_x, panel.y + 106, mid_w, 36),
         )
+
+    def _draw_stance_pills(
+        self,
+        surface: pygame.Surface,
+        game: Game,
+        army: Army,
+        rect: pygame.Rect,
+        mouse: tuple[int, int],
+    ) -> None:
+        """Fila de 4 píldoras de postura táctica dentro del panel izquierdo."""
+        gap = 5
+        n = len(_STANCE_PILLS)
+        pill_w = max(28, (rect.width - gap * (n - 1)) // n)
+        for idx, (stance_id, label) in enumerate(_STANCE_PILLS):
+            px = rect.x + idx * (pill_w + gap)
+            w = (rect.right - px) if idx == n - 1 else pill_w
+            pill = pygame.Rect(px, rect.y, max(24, w), rect.height)
+            active = army.stance == stance_id
+            allowed, _ = game.can_set_stance(army, stance_id)
+            hovered = pill.collidepoint(mouse)
+            if active:
+                bg = (58, 46, 22)
+                border = theme.GOLD_BRIGHT
+                text_col = theme.GOLD_BRIGHT
+                bw = 2
+            elif not allowed:
+                bg = (16, 17, 22)
+                border = (46, 48, 56)
+                text_col = (94, 96, 108)
+                bw = 1
+            elif hovered:
+                bg = (38, 40, 50)
+                border = theme.BORDER_BRONZE
+                text_col = theme.TEXT
+                bw = 1
+            else:
+                bg = (24, 26, 34)
+                border = theme.BORDER_IRON
+                text_col = theme.TEXT_DIM
+                bw = 1
+            pygame.draw.rect(surface, bg, pill, border_radius=5)
+            pygame.draw.rect(surface, border, pill, bw, border_radius=5)
+            shown = self._fit(label, self.stance_font, pill.width - 8)
+            chrome.draw_text_shadow(
+                surface, shown, self.stance_font, pill.center, text_col, center=True
+            )
+            self._stance_rects[stance_id] = pill
 
     def _draw_fort_panel(
         self,
@@ -898,7 +979,7 @@ class Hud:
             hints = [
                 ("Clic izq. en mapa", "Trazar ruta mínima o añadir waypoints"),
                 ("Doble clic / clic en ejército", "Confirmar ruta · Clic der.: borrar ruta"),
-                ("D · Shift+clic aliado", "Dividir tropas · Fusionar con vecino"),
+                ("1-4 · D · Shift+clic", "Postura táctica · Dividir · Fusionar aliado"),
             ]
         elif selected_fort is not None:
             hints = [
@@ -1080,6 +1161,7 @@ class Hud:
                 game,
                 selected_id=selected.id if selected is not None else None,
                 renderer=renderer,
+                viewer_id=self.human_id,
             )
         else:
             chrome.draw_panel(surface, self.minimap_rect, rivets=False, radius=6)

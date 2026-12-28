@@ -21,6 +21,7 @@ from pathlib import Path
 import pygame
 
 from wom import __version__
+from wom.core.config import load_factions
 from wom.core.mapgen import MAP_SIZES, MapParams
 from wom.core.victory import VictoryMode
 from wom.core.worldmap import MAX_PLAYERS
@@ -74,6 +75,10 @@ class NewGameChoice:
     # Si está, la partida usa el terreno+tropas de este `.wom` ("Cargar mapa")
     # en vez de generar uno aleatorio; el tamaño se ignora.
     map_path: Path | None = None
+    # Facción del jugador humano ("" = sin facción / modo clásico).
+    faction: str = ""
+    # Niebla de guerra opcional (False = mapa completamente visible).
+    fog_of_war: bool = False
 
     @property
     def n_players(self) -> int:
@@ -120,6 +125,10 @@ class MenuScreen:
         self.map_size = "medio"
         self.victory_mode = VictoryMode.TOTAL
         self.seed = default_seed
+        self._factions = load_factions()
+        self._faction_ids: list[str] = ["", *self._factions.keys()]
+        self.faction: str = ""
+        self.fog_of_war: bool = False
         # Origen del mapa en "Nueva partida": aleatorio o un `.wom` cargado.
         self.map_source = "aleatorio"  # "aleatorio" | "archivo"
         self.loaded_map_path: Path | None = None
@@ -132,6 +141,7 @@ class MenuScreen:
         self.heading_font = fonts.display(17, bold=True)
         self.option_font = fonts.ui(19, bold=True)
         self.small_font = fonts.ui(18, bold=False)
+        self.hint_font = fonts.ui(15, bold=False)
         self._buttons: dict[str, pygame.Rect] = {}  # id → rect (del último draw)
         self._saves: list[dict] = []
         path = ASSETS_DIR / TITLE_IMAGE
@@ -246,6 +256,10 @@ class MenuScreen:
                 self.map_size = _next(list(MAP_SIZES), self.map_size)
             elif hit == "victory":
                 self.victory_mode = _next(VICTORY_MODES, self.victory_mode)
+            elif hit == "faction":
+                self.faction = _next(self._faction_ids, self.faction)
+            elif hit == "fog_of_war":
+                self.fog_of_war = not self.fog_of_war
             elif hit == "map_source":
                 self.map_source = "archivo" if self.map_source == "aleatorio" else "aleatorio"
             elif hit == "pick_file":
@@ -255,6 +269,8 @@ class MenuScreen:
                 self.action = NewGameChoice(
                     tuple(self.ai_levels), self.map_size, self.victory_mode, self.seed,
                     map_path=self.loaded_map_path if self.map_source == "archivo" else None,
+                    faction=self.faction,
+                    fog_of_war=self.fog_of_war,
                 )
             elif hit == "back":
                 self.mode = "main"
@@ -444,40 +460,76 @@ class MenuScreen:
             "CONFIGURACIÓN DE PARTIDA", True, INK if self._on_scroll else theme.GOLD_BRIGHT
         )
         surface.blit(heading, heading.get_rect(midtop=(area.centerx, y)))
-        y += 28
+        y += 26
         width, height, forts, towns = MAP_SIZES[self.map_size]
         if self.map_source == "archivo":
             name = self.loaded_map_path.stem if self.loaded_map_path else "(elegir)"
             map_row = ("pick_file", f"Archivo:  {name}")
         else:
             map_row = ("map_size", f"Mapa:  {self.map_size} ({width}x{height})")
+        faction_obj = self._factions.get(self.faction)
+        faction_label = faction_obj.nombre if faction_obj is not None else "Sin facción"
+        fog_label = "Sí" if self.fog_of_war else "No"
         options = [("n_opponents", f"Rivales (IA):  {len(self.ai_levels)}")]
         for i, level in enumerate(self.ai_levels):
             options.append((f"ai_level:{i}", f"   IA {i + 1}:  {level}"))
         options += [
+            ("faction", f"Facción:  {faction_label}"),
+            ("fog_of_war", f"Niebla de guerra:  {fog_label}"),
             ("map_source", f"Origen del mapa:  {self.map_source}"),
             map_row,
             ("victory", f"Victoria:  {VICTORY_LABELS[self.victory_mode]}"),
         ]
+        # Ajusta la altura de fila en el pergamino para que nunca desborde
+        # SCROLL_AREA ni siquiera con 3 rivales IA + resumen de facción.
+        compact = self._on_scroll and len(options) >= 7
+        tight = self._on_scroll and len(options) >= 9
+        opt_h = 27 if tight else (30 if compact else None)
+        opt_gap = 4 if tight else (5 if compact else None)
         for bid, label in options:
-            y = self._button(surface, bid, label, area, y, option_style=True)
+            y = self._button(
+                surface, bid, label, area, y,
+                option_style=True, height_override=opt_h, gap_override=opt_gap,
+            )
+            if bid == "faction" and faction_obj is not None:
+                raw_desc = faction_obj.descripcion
+                short_desc = raw_desc.split(":", 1)[-1].strip() if ":" in raw_desc else raw_desc
+                summary = self._fit_line(short_desc, self.hint_font, area.width - 14)
+                bonus_color = INK_HOVER if self._on_scroll else theme.GOLD_BRIGHT
+                bonus_surf = self.hint_font.render(summary, True, bonus_color)
+                surface.blit(bonus_surf, bonus_surf.get_rect(midtop=(area.centerx, y - 2)))
+                y += bonus_surf.get_height() + 2
         hint_color = INK_DIM if self._on_scroll else theme.TEXT_DIM
-        hint = self.small_font.render("(click para cambiar cada opción)", True, hint_color)
+        hint = self.hint_font.render("(click para cambiar cada opción)", True, hint_color)
         surface.blit(hint, hint.get_rect(center=(area.centerx, y + 6)))
         # Separa la configuración de la acción de comienzo.
-        y = self._divider(surface, area, y + 26)
-        y += 12
+        y = self._divider(surface, area, y + 20)
+        y += 8
         can_start = self.map_source == "aleatorio" or self.loaded_map_path is not None
         if can_start:
-            y = self._button(surface, "start", "Comenzar", area, y, bordered=True)
+            y = self._button(
+                surface, "start", "Comenzar", area, y, bordered=True,
+                height_override=38 if compact else None,
+                gap_override=6 if compact else None,
+            )
         else:
             warn = self.small_font.render(
                 "Elegí un archivo para comenzar", True, INK_HOVER if self._on_scroll else theme.TEXT_DIM
             )
-            surface.blit(warn, warn.get_rect(center=(area.centerx, y + 18)))
-            y += 42
-        y += 4
-        self._button(surface, "back", "Volver (ESC)", area, y, option_style=True)
+            surface.blit(warn, warn.get_rect(center=(area.centerx, y + 16)))
+            y += 38
+        self._button(
+            surface, "back", "Volver (ESC)", area, y, option_style=True,
+            height_override=opt_h, gap_override=opt_gap,
+        )
+
+    @staticmethod
+    def _fit_line(text: str, font: pygame.font.Font, max_w: int) -> str:
+        if font.size(text)[0] <= max_w:
+            return text
+        while text and font.size(text + "…")[0] > max_w:
+            text = text[:-1]
+        return text + "…"
 
     def _cycle_opponents(self) -> None:
         """Cicla la cantidad de rivales IA (1..MAX_PLAYERS-1), preservando los
@@ -652,6 +704,8 @@ class MenuScreen:
         y: int,
         option_style: bool = False,
         bordered: bool = False,
+        height_override: int | None = None,
+        gap_override: int | None = None,
     ) -> int:
         """Dibuja un botón centrado en el área, lo registra para hit-testing;
         devuelve el y siguiente. Sobre el pergamino el estilo es de "tinta"
@@ -667,6 +721,8 @@ class MenuScreen:
             # se pegue a los bordes del pergamino.
             rect.width = round((area.width - 8) * (0.8 if bordered else 1.0))
             rect.height = 34 if option_style else 42
+        if height_override is not None:
+            rect.height = height_override
         rect.centerx = area.centerx
         rect.y = y
         over = rect.collidepoint(scale.mouse_pos())
@@ -693,7 +749,8 @@ class MenuScreen:
                 primary=(bordered or not option_style),
             )
         self._buttons[bid] = rect
-        return rect.bottom + (8 if self._on_scroll else BUTTON_GAP)
+        gap = gap_override if gap_override is not None else (8 if self._on_scroll else BUTTON_GAP)
+        return rect.bottom + gap
 
 
 def _next(values: list, current) -> object:
