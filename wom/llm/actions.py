@@ -25,6 +25,7 @@ from __future__ import annotations
 import re
 
 from wom.core.game import Game
+from wom.core.hexgrid import are_adjacent
 from wom.core.orders import (
     CreateArmyOrder,
     MergeArmyOrder,
@@ -129,7 +130,7 @@ def _merge(raw: dict, game: Game, player_id: int) -> MergeArmyOrder:
     target = _own_army(_first(raw, _TARGET_KEYS), game, player_id)
     if source.id == target.id:
         raise _Invalid("merge: origen y destino son el mismo ejército")
-    if not _adjacent(source.position, target.position):
+    if not are_adjacent(source.position, target.position):
         raise _Invalid(f"merge: #{source.id} y #{target.id} no son adyacentes")
     return MergeArmyOrder(source_id=source.id, target_id=target.id)
 
@@ -161,7 +162,7 @@ def _transfer(raw: dict, game: Game, player_id: int) -> TransferTroopsOrder:
     target = _own_army(_first(raw, _TARGET_KEYS), game, player_id)
     if source.id == target.id:
         raise _Invalid("transfer: origen y destino son el mismo ejército")
-    if not _adjacent(source.position, target.position):
+    if not are_adjacent(source.position, target.position):
         raise _Invalid(f"transfer: #{source.id} y #{target.id} no son adyacentes")
     troops = _troops(_first(raw, _TROOPS_KEYS), game)
     if sum(troops.values()) <= 0:
@@ -261,10 +262,6 @@ def _troops(value, game: Game) -> dict[str, int]:
         if count > 0:
             result[cls] = count
     return result
-
-
-def _adjacent(a: Coord, b: Coord) -> bool:
-    return abs(a[0] - b[0]) + abs(a[1] - b[1]) == 1
 
 
 def _free_adjacent(pos: Coord, game: Game) -> bool:

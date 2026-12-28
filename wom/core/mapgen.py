@@ -27,7 +27,16 @@ import random
 from collections import deque
 from dataclasses import dataclass
 
-from wom.core.worldmap import MAX_PLAYERS, Coord, Fort, Terrain, Town, WorldMap
+from wom.core.hexgrid import HEX_DIRS, hex_distance, hex_neighbor, hex_neighbors
+from wom.core.worldmap import (
+    BRIDGE_AXIS,
+    MAX_PLAYERS,
+    Coord,
+    Fort,
+    Terrain,
+    Town,
+    WorldMap,
+)
 
 # Proporción objetivo de cada terreno sobre el total de tiles (el resto
 # queda como llanura).
@@ -48,18 +57,9 @@ EDGE_TARGETS = {
     Terrain.MARSH: {"feature": Terrain.WATER, "borde": 0.035, "libre": 0.0},
 }
 
-_ORTHO = ((1, 0), (-1, 0), (0, 1), (0, -1))
-
 MAX_ATTEMPTS = 50
 NO_WATER_AFTER = 40  # a partir de este intento se genera sin agua
-MIN_FEATURE_DISTANCE = 3  # distancia Manhattan mínima entre forts/towns
-
-# Direcciones (8) para las caminatas de cadenas montañosas; los giros se
-# limitan a +-45 grados (índices vecinos) para que la cadena serpentee sin
-# quebrarse.
-_CHAIN_DIRECTIONS = [
-    (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1),
-]
+MIN_FEATURE_DISTANCE = 3  # distancia hexagonal mínima entre forts/towns
 
 
 @dataclass(frozen=True)
@@ -173,24 +173,22 @@ def _drop_orphan_marshes(world: WorldMap) -> None:
             if world.tiles[y][x] is not Terrain.MARSH:
                 continue
             if not any(
-                world.in_bounds((x + dx, y + dy))
-                and world.tiles[y + dy][x + dx] is Terrain.WATER
-                for dx, dy in _ORTHO
+                world.in_bounds(nb) and world.tiles[nb[1]][nb[0]] is Terrain.WATER
+                for nb in hex_neighbors((x, y))
             ):
                 world.tiles[y][x] = Terrain.PLAINS
 
 
 def _plains_adjacent_to(world: WorldMap, feature: Terrain) -> list[Coord]:
-    """Tiles de llanura con al menos un vecino ortogonal del terreno `feature`."""
+    """Tiles de llanura con al menos un vecino hexagonal del terreno `feature`."""
     result: list[Coord] = []
     for y in range(world.height):
         for x in range(world.width):
             if world.tiles[y][x] is not Terrain.PLAINS:
                 continue
             if any(
-                world.in_bounds((x + dx, y + dy))
-                and world.tiles[y + dy][x + dx] is feature
-                for dx, dy in _ORTHO
+                world.in_bounds(nb) and world.tiles[nb[1]][nb[0]] is feature
+                for nb in hex_neighbors((x, y))
             ):
                 result.append((x, y))
     return result
@@ -206,28 +204,27 @@ def _paint(world: WorldMap, pos: Coord, terrain: Terrain) -> int:
 
 
 def _paint_mountain_chains(world: WorldMap, target: int, rng: random.Random) -> None:
-    """Cadenas montañosas: caminatas con dirección dominante, serpenteo
-    ocasional (+-45 grados) y engrosamiento lateral aleatorio."""
+    """Cadenas montañosas: caminatas sobre las 6 direcciones hexagonales con
+    serpenteo ocasional (+-60 grados) y engrosamiento lateral aleatorio."""
     painted = 0
     for _ in range(200):
         if painted >= target:
             return
-        x, y = rng.randrange(world.width), rng.randrange(world.height)
-        direction = rng.randrange(len(_CHAIN_DIRECTIONS))
+        pos: Coord = (rng.randrange(world.width), rng.randrange(world.height))
+        dir_idx = rng.randrange(len(HEX_DIRS))
         length = rng.randint(4, 4 + max(world.width, world.height) // 3)
         for _ in range(length):
-            if not world.in_bounds((x, y)):
+            if not world.in_bounds(pos):
                 break
-            painted += _paint(world, (x, y), Terrain.MOUNTAIN)
-            dx, dy = _CHAIN_DIRECTIONS[direction]
-            if rng.random() < 0.35:  # engrosar: tile perpendicular a la marcha
-                side = (x - dy, y + dx)
+            painted += _paint(world, pos, Terrain.MOUNTAIN)
+            if rng.random() < 0.35:  # engrosar hacia un lado de la marcha
+                side_dir = HEX_DIRS[(dir_idx + rng.choice((1, 2))) % len(HEX_DIRS)]
+                side = hex_neighbor(pos, side_dir)
                 if world.in_bounds(side):
                     painted += _paint(world, side, Terrain.MOUNTAIN)
-            if rng.random() < 0.3:  # serpentear
-                direction = (direction + rng.choice((-1, 1))) % len(_CHAIN_DIRECTIONS)
-                dx, dy = _CHAIN_DIRECTIONS[direction]
-            x, y = x + dx, y + dy
+            if rng.random() < 0.3:  # serpentear +-60°
+                dir_idx = (dir_idx + rng.choice((-1, 1))) % len(HEX_DIRS)
+            pos = hex_neighbor(pos, HEX_DIRS[dir_idx])
 
 
 def _paint_forest_blobs(world: WorldMap, target: int, rng: random.Random) -> None:
@@ -262,7 +259,7 @@ def _grow_blob(
         if not _paint(world, (x, y), terrain):
             continue
         painted += 1
-        for neighbor in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+        for neighbor in hex_neighbors((x, y)):
             if world.in_bounds(neighbor) and rng.random() < 0.8:
                 frontier.append(neighbor)
     return painted
@@ -275,7 +272,7 @@ def _paint_water(world: WorldMap, target: int, rng: random.Random) -> None:
     poder extenderlos de orilla a orilla (un puente nunca termina en agua).
     """
     painted = 0
-    crossings: list[tuple[Coord, bool]] = []  # (posición, río vertical)
+    crossings: list[tuple[Coord, Terrain]] = []  # (posición, puente preferido)
     if min(world.width, world.height) >= 15:
         painted += _paint_river(world, rng, crossings)
     for _ in range(100):
@@ -284,67 +281,105 @@ def _paint_water(world: WorldMap, target: int, rng: random.Random) -> None:
         seed = (rng.randrange(world.width), rng.randrange(world.height))
         size = min(rng.randint(3, 9), target - painted)
         painted += _grow_blob(world, seed, size, Terrain.WATER, rng)
-    for pos, vertical in crossings:
-        _build_bridge(world, pos, vertical)
+    for pos, preferred in crossings:
+        _build_bridge(world, pos, preferred)
 
 
 def _paint_river(
-    world: WorldMap, rng: random.Random, crossings: list[tuple[Coord, bool]]
+    world: WorldMap, rng: random.Random, crossings: list[tuple[Coord, Terrain]]
 ) -> int:
-    """Río serpenteante de borde a borde. Cada cierto tramo registra un cruce
-    en `crossings` (ahí irá un puente) para que el río no corte el mapa en
-    dos, pero con pocos puentes: los justos para mantener la conectividad sin
-    anular la barrera de agua (un río acribillado de puentes deja de serlo)."""
+    """Río serpenteante de borde a borde sobre aristas hexagonales.
+
+    Un río vertical baja con tendencia ``se``/``sw`` (cruzado por ``BRIDGE_H``
+    en eje E-O); uno horizontal avanza hacia el ``e`` con derivas ``ne``/``se``
+    (cruzado por ``BRIDGE_NE`` o ``BRIDGE_NW``). Cada cierto tramo registra un
+    cruce en `crossings` para preservar la conectividad sin acribillar el río.
+    """
     vertical = rng.random() < 0.5
     if vertical:
-        x, y = rng.randrange(world.width // 4, 3 * world.width // 4), 0
-        main = (0, 1)
+        pos: Coord = (rng.randrange(world.width // 4, 3 * world.width // 4), 0)
+        preferred = Terrain.BRIDGE_H
         span = world.height
     else:
-        x, y = 0, rng.randrange(world.height // 4, 3 * world.height // 4)
-        main = (1, 0)
+        pos = (0, rng.randrange(world.height // 4, 3 * world.height // 4))
+        preferred = rng.choice((Terrain.BRIDGE_NE, Terrain.BRIDGE_NW))
         span = world.width
     painted = 0
-    # Espaciado de los puentes proporcional al largo del río: ~2 cruces por
-    # río (a veces 1 o 3), no uno cada pocos tiles. El primer cruce siempre
-    # cae (span_lo < largo del río), así el río nunca parte el mapa en dos.
     span_lo = max(8, int(span * 0.20))
     span_hi = max(span_lo + 4, int(span * 0.55))
     next_ford = rng.randint(span_lo, span_hi)
-    for _ in range(3 * (world.height if vertical else world.width)):
-        if not world.in_bounds((x, y)):
+    for _ in range(3 * span):
+        if not world.in_bounds(pos):
             break
+        x, y = pos
         next_ford -= 1
         if next_ford <= 0:
             next_ford = rng.randint(span_lo, span_hi)
-            crossings.append(((x, y), vertical))
+            crossings.append((pos, preferred))
         elif world.tiles[y][x] is not Terrain.WATER:
             world.tiles[y][x] = Terrain.WATER  # el río atraviesa cualquier terreno
             painted += 1
-        if rng.random() < 0.4:  # deriva lateral (meandro), sin salirse del mapa
-            drift = rng.choice((-1, 1))
-            if vertical:
-                x = min(max(x + drift, 0), world.width - 1)
+        if vertical:
+            if rng.random() < 0.35:  # meandro lateral dentro del mapa
+                cand = hex_neighbor(pos, rng.choice(("e", "w")))
+                pos = cand if world.in_bounds(cand) else hex_neighbor(pos, rng.choice(("se", "sw")))
             else:
-                y = min(max(y + drift, 0), world.height - 1)
+                step_dir = rng.choice(("se", "sw"))
+                cand = hex_neighbor(pos, step_dir)
+                if cand[0] < 0:
+                    cand = hex_neighbor(pos, "se")
+                elif cand[0] >= world.width:
+                    cand = hex_neighbor(pos, "sw")
+                pos = cand
         else:
-            x, y = x + main[0], y + main[1]
+            if rng.random() < 0.35:  # deriva diagonal avanzando hacia el este
+                step_dir = rng.choice(("ne", "se"))
+                cand = hex_neighbor(pos, step_dir)
+                if cand[1] < 0:
+                    cand = hex_neighbor(pos, "se")
+                elif cand[1] >= world.height:
+                    cand = hex_neighbor(pos, "ne")
+                pos = cand
+            else:
+                pos = hex_neighbor(pos, "e")
     return painted
 
 
-def _build_bridge(world: WorldMap, pos: Coord, vertical_river: bool) -> None:
-    """Puente completo: cruza perpendicular al río y se extiende sobre el
+def _ray_reaches_land(world: WorldMap, pos: Coord, direction: str) -> tuple[bool, int]:
+    """¿El rayo desde `pos` en `direction` llega a tierra (no agua) dentro del mapa?
+
+    Devuelve `(llega_a_tierra, cantidad_de_agua_atravesada)`.
+    """
+    cur = hex_neighbor(pos, direction)
+    steps = 0
+    while world.in_bounds(cur) and world.tiles[cur[1]][cur[0]] is Terrain.WATER:
+        steps += 1
+        cur = hex_neighbor(cur, direction)
+    return world.in_bounds(cur), steps
+
+
+def _build_bridge(world: WorldMap, pos: Coord, preferred_bridge: Terrain) -> None:
+    """Puente completo: elige un eje cuyas dos puntas alcancen tierra dentro del
+    mapa (prefiriendo `preferred_bridge` / menor tramo) y se extiende sobre el
     agua en ambos sentidos hasta tocar tierra (nunca termina en agua)."""
-    terrain = Terrain.BRIDGE_H if vertical_river else Terrain.BRIDGE_V
-    dx, dy = (1, 0) if vertical_river else (0, 1)  # eje del cruce
-    world.tiles[pos[1]][pos[0]] = terrain
-    for sign in (1, -1):
-        x, y = pos
-        while True:
-            x, y = x + sign * dx, y + sign * dy
-            if not world.in_bounds((x, y)) or world.tiles[y][x] is not Terrain.WATER:
-                break
-            world.tiles[y][x] = terrain
+    candidates = [preferred_bridge] + [b for b in BRIDGE_AXIS if b is not preferred_bridge]
+    chosen = preferred_bridge
+    best_span: int | None = None
+    for bridge in candidates:
+        d1, d2 = BRIDGE_AXIS[bridge]
+        ok1, s1 = _ray_reaches_land(world, pos, d1)
+        ok2, s2 = _ray_reaches_land(world, pos, d2)
+        if ok1 and ok2:
+            span = s1 + s2
+            if best_span is None or span < best_span:
+                best_span = span
+                chosen = bridge
+    world.tiles[pos[1]][pos[0]] = chosen
+    for direction in BRIDGE_AXIS[chosen]:
+        cur = hex_neighbor(pos, direction)
+        while world.in_bounds(cur) and world.tiles[cur[1]][cur[0]] is Terrain.WATER:
+            world.tiles[cur[1]][cur[0]] = chosen
+            cur = hex_neighbor(cur, direction)
 
 
 def _place_features(world: WorldMap, params: MapParams, rng: random.Random) -> bool:
@@ -355,7 +390,7 @@ def _place_features(world: WorldMap, params: MapParams, rng: random.Random) -> b
         x_min, x_max, y_min, y_max = box
         for _ in range(200):
             pos = (rng.randrange(x_min, x_max), rng.randrange(y_min, y_max))
-            if all(_manhattan(pos, t) >= MIN_FEATURE_DISTANCE for t in taken):
+            if all(hex_distance(pos, t) >= MIN_FEATURE_DISTANCE for t in taken):
                 return pos
         return None
 
@@ -422,7 +457,3 @@ def _is_fully_connected(world: WorldMap) -> bool:
                 seen.add(neighbor)
                 queue.append(neighbor)
     return targets <= seen
-
-
-def _manhattan(a: Coord, b: Coord) -> int:
-    return abs(a[0] - b[0]) + abs(a[1] - b[1])

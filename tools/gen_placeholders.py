@@ -6,13 +6,9 @@ arte final ya instalado.
 
 Convención de tamaños (el arte final reemplaza archivos con el mismo
 nombre y dimensiones):
-- Tiles de terreno: 64x64 px (plains, forest, mountain, water, y las 15
-  variantes de costa del agua: water_n/s/e/w, water_ne/nw/se/sw, los canales
-  water_ns/water_ew, las U water_u_n/s/e/w y water_single — ver
-  wom/ui/tiling.py). Los 4 overlays de esquina (water_corner_ne/nw/se/sw) y
-  los 2 puentes (bridge_h/bridge_v) son 64x64 CON transparencia: se dibujan
-  sobre el tile de agua (la esquina suaviza una punta de tierra en diagonal;
-  el puente deja ver la orilla por debajo).
+- Tiles de terreno: 64x64 px (plains, forest, mountain, water, forest-less,
+  mountain-less, marshes). Los 3 puentes hexagonales (bridge_h/bridge_ne/bridge_nw)
+  son 64x64 CON transparencia: se dibujan sobre el hex de agua.
 - Unidades/ejércitos: 48x48 px (una por clase: partisano, soldado,
   caballero, arquero) — color de fondo según jugador se aplica en runtime.
 - Íconos: 32x32 px (fort, town, cruz de ejército muerto, y las banderas:
@@ -166,27 +162,34 @@ def _make_water_corner(name: str, size: int, out_dir: Path) -> None:
     _save(surface, name, out_dir)
 
 
-def _make_bridge(name: str, horizontal: bool, size: int, out_dir: Path) -> None:
-    """Puente de madera transparente: solo los tablones, sin agua de fondo
-    (el render dibuja el agua autotileada por debajo)."""
+def _make_bridge(name: str, angle_deg: float, size: int, out_dir: Path) -> None:
+    """Puente de madera transparente orientado según `angle_deg` (`0°`, `-60°`,
+    `+60°`): solo los tablones, sin agua de fondo."""
     surface = pygame.Surface((size, size), pygame.SRCALPHA)
-    span = max(8, size // 2)  # ancho de la pasarela
-    if horizontal:
-        deck = pygame.Rect(0, (size - span) // 2, size, span)
-    else:
-        deck = pygame.Rect((size - span) // 2, 0, span, size)
-    pygame.draw.rect(surface, BRIDGE_WOOD, deck)
-    step = max(4, size // 8)
-    if horizontal:  # tablones verticales (cruzan la pasarela)
-        for x in range(0, size, step):
-            pygame.draw.line(surface, BRIDGE_WOOD_DARK, (x, deck.top), (x, deck.bottom - 1))
-        pygame.draw.line(surface, BRIDGE_WOOD_DARK, (0, deck.top), (size, deck.top), 2)
-        pygame.draw.line(surface, BRIDGE_WOOD_DARK, (0, deck.bottom - 2), (size, deck.bottom - 2), 2)
-    else:
-        for y in range(0, size, step):
-            pygame.draw.line(surface, BRIDGE_WOOD_DARK, (deck.left, y), (deck.right - 1, y))
-        pygame.draw.line(surface, BRIDGE_WOOD_DARK, (deck.left, 0), (deck.left, size), 2)
-        pygame.draw.line(surface, BRIDGE_WOOD_DARK, (deck.right - 2, 0), (deck.right - 2, size), 2)
+    cx, cy = size / 2.0, size / 2.0
+    rad = math.radians(angle_deg)
+    ux, uy = math.cos(rad), math.sin(rad)
+    vx, vy = -uy, ux
+    half_len = size * 0.5
+    half_w = max(4.0, size * 0.22)
+    deck = [
+        (cx - ux * half_len - vx * half_w, cy - uy * half_len - vy * half_w),
+        (cx + ux * half_len - vx * half_w, cy + uy * half_len - vy * half_w),
+        (cx + ux * half_len + vx * half_w, cy + uy * half_len + vy * half_w),
+        (cx - ux * half_len + vx * half_w, cy - uy * half_len + vy * half_w),
+    ]
+    pygame.draw.polygon(surface, BRIDGE_WOOD, deck)
+    step = max(4.0, size / 8.0)
+    pos = -half_len + step * 0.5
+    while pos < half_len:
+        p0 = (cx + ux * pos - vx * half_w, cy + uy * pos - vy * half_w)
+        p1 = (cx + ux * pos + vx * half_w, cy + uy * pos + vy * half_w)
+        pygame.draw.line(surface, BRIDGE_WOOD_DARK, p0, p1, 1)
+        pos += step
+    for sign in (-1.0, 1.0):
+        r0 = (cx - ux * half_len + vx * (sign * half_w), cy - uy * half_len + vy * (sign * half_w))
+        r1 = (cx + ux * half_len + vx * (sign * half_w), cy + uy * half_len + vy * (sign * half_w))
+        pygame.draw.line(surface, BRIDGE_WOOD_DARK, r0, r1, 2)
     _save(surface, name, out_dir)
 
 
@@ -289,8 +292,9 @@ def main() -> None:
         _make_water_edge(name, sides, 64, ASSETS_DIR)
     for name in _CORNER_DIAG:
         _make_water_corner(name, 64, ASSETS_DIR)
-    _make_bridge("bridge_h", True, 64, ASSETS_DIR)
-    _make_bridge("bridge_v", False, 64, ASSETS_DIR)
+    _make_bridge("bridge_h", 0.0, 64, ASSETS_DIR)
+    _make_bridge("bridge_ne", -60.0, 64, ASSETS_DIR)
+    _make_bridge("bridge_nw", 60.0, 64, ASSETS_DIR)
     # Piezas del estilo "pergamino vintage": textura de papel + máscaras de
     # borde (autotiling de terreno seco).
     _make_paper("paper", 256, ASSETS_DIR)

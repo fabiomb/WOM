@@ -3,8 +3,9 @@
 import random
 from collections import Counter
 
+from wom.core.hexgrid import hex_neighbor, hex_neighbors
 from wom.core.mapgen import TERRAIN_TARGETS, MapParams, _is_fully_connected, generate_map
-from wom.core.worldmap import Terrain
+from wom.core.worldmap import BRIDGE_AXIS, BRIDGE_TERRAINS, Terrain
 
 
 def _gen(seed: int, **kwargs) -> tuple:
@@ -83,15 +84,9 @@ def test_terreno_coherente_en_manchas():
                     if world.tiles[y][x] is not terrain:
                         continue
                     total += 1
-                    neighbors = [
-                        (x + dx, y + dy)
-                        for dx in (-1, 0, 1)
-                        for dy in (-1, 0, 1)
-                        if (dx, dy) != (0, 0)
-                    ]
                     if any(
                         world.in_bounds(n) and world.tiles[n[1]][n[0]] is terrain
-                        for n in neighbors
+                        for n in hex_neighbors((x, y))
                     ):
                         clustered += 1
         assert total > 0, f"no se generó nada de {terrain}"
@@ -117,7 +112,7 @@ def test_los_rios_tienen_puentes():
         _, world = _gen(seed)
         for row in world.tiles:
             for tile in row:
-                if tile in (Terrain.BRIDGE_H, Terrain.BRIDGE_V):
+                if tile in BRIDGE_TERRAINS:
                     bridges += 1
     assert bridges > 0  # los vados de los ríos ahora son puentes
 
@@ -125,62 +120,70 @@ def test_los_rios_tienen_puentes():
 def test_los_puentes_nunca_terminan_en_agua():
     """Un puente se extiende de orilla a orilla: sobre su eje de cruce los
     vecinos son tierra u otro tramo de puente, jamás agua."""
-    for seed in range(8):
+    for seed in range(12):
         _, world = _gen(seed)
         for y in range(world.height):
             for x in range(world.width):
                 tile = world.tiles[y][x]
-                if tile is Terrain.BRIDGE_H:
-                    ends = [(x - 1, y), (x + 1, y)]
-                elif tile is Terrain.BRIDGE_V:
-                    ends = [(x, y - 1), (x, y + 1)]
-                else:
+                axis = BRIDGE_AXIS.get(tile)
+                if axis is None:
                     continue
-                for end in ends:
+                for direction in axis:
+                    end = hex_neighbor((x, y), direction)
                     if world.in_bounds(end):
                         assert world.terrain_at(end) is not Terrain.WATER, (
-                            f"seed {seed}: puente cortado en {(x, y)}"
+                            f"seed {seed}: puente {tile.value} cortado en {(x, y)}"
                         )
 
 
 def test_puentes_son_transitables():
     from wom.core.worldmap import WorldMap
 
-    tiles = [[Terrain.WATER] * 3 for _ in range(3)]
-    tiles[1][1] = Terrain.BRIDGE_H
-    world = WorldMap(width=3, height=3, tiles=tiles)
-    assert world.is_passable((1, 1))
-    assert not world.is_passable((0, 0))
+    for bridge in BRIDGE_TERRAINS:
+        tiles = [[Terrain.WATER] * 3 for _ in range(3)]
+        tiles[1][1] = bridge
+        world = WorldMap(width=3, height=3, tiles=tiles)
+        assert world.is_passable((1, 1))
+        assert not world.is_passable((0, 0))
 
 
 def test_puente_es_tunel_de_un_solo_eje():
     from wom.core.worldmap import WorldMap
 
-    # puente horizontal rodeado de tierra: aún así solo conecta este-oeste
-    tiles = [[Terrain.PLAINS] * 3 for _ in range(3)]
-    tiles[1][1] = Terrain.BRIDGE_H
-    world = WorldMap(width=3, height=3, tiles=tiles)
-    assert world.can_step((1, 1), (0, 1)) and world.can_step((1, 1), (2, 1))
-    assert not world.can_step((1, 1), (1, 0))  # no se sale por el lateral
-    assert not world.can_step((1, 1), (1, 2))
-    assert not world.can_step((1, 0), (1, 1))  # tampoco se entra
-    assert sorted(world.neighbors((1, 1))) == [(0, 1), (2, 1)]
+    # Cada tipo de puente rodeado de tierra solo conecta los 2 extremos de su eje
+    for bridge, axis in BRIDGE_AXIS.items():
+        tiles = [[Terrain.PLAINS] * 5 for _ in range(5)]
+        center = (2, 2)
+        tiles[center[1]][center[0]] = bridge
+        world = WorldMap(width=5, height=5, tiles=tiles)
+        allowed = {hex_neighbor(center, d) for d in axis}
+        for nb in hex_neighbors(center):
+            if nb in allowed:
+                assert world.can_step(center, nb)
+                assert world.can_step(nb, center)
+            else:
+                assert not world.can_step(center, nb)
+                assert not world.can_step(nb, center)
+        assert set(world.neighbors(center)) == allowed
 
 
 def test_puentes_contiguos_no_se_conectan_lateralmente():
     from wom.core.worldmap import WorldMap
 
-    # dos puentes horizontales apilados: túneles paralelos independientes
-    tiles = [[Terrain.PLAINS] * 3 for _ in range(3)]
-    tiles[1][1] = Terrain.BRIDGE_H
-    tiles[2][1] = Terrain.BRIDGE_H
-    world = WorldMap(width=3, height=3, tiles=tiles)
-    assert not world.can_step((1, 1), (1, 2))
-    # un puente vertical sí conecta norte-sur
-    tiles[2][1] = Terrain.PLAINS
-    tiles[1][1] = Terrain.BRIDGE_V
-    assert world.can_step((1, 1), (1, 2)) and world.can_step((1, 1), (1, 0))
-    assert not world.can_step((1, 1), (0, 1))
+    # Dos puentes E-O en filas contiguas: túneles paralelos independientes
+    tiles = [[Terrain.PLAINS] * 5 for _ in range(5)]
+    tiles[2][2] = Terrain.BRIDGE_H
+    se = hex_neighbor((2, 2), "se")
+    tiles[se[1]][se[0]] = Terrain.BRIDGE_H
+    world = WorldMap(width=5, height=5, tiles=tiles)
+    assert not world.can_step((2, 2), se)
+    # Un puente NW (eje nw-se) sí conecta con `se` y `nw`, pero no con `e`
+    tiles[se[1]][se[0]] = Terrain.PLAINS
+    tiles[2][2] = Terrain.BRIDGE_NW
+    nw = hex_neighbor((2, 2), "nw")
+    east = hex_neighbor((2, 2), "e")
+    assert world.can_step((2, 2), se) and world.can_step((2, 2), nw)
+    assert not world.can_step((2, 2), east)
 
 
 def test_serializacion_ida_y_vuelta():

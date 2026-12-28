@@ -75,6 +75,7 @@ import random
 from wom.core.army import Army
 from wom.core.config import UnitClass, load_ai_config, load_ai_personalities
 from wom.core.game import Game
+from wom.core.hexgrid import are_adjacent, hex_disk, hex_distance
 from wom.core.orders import (
     CreateArmyOrder,
     MergeArmyOrder,
@@ -94,13 +95,13 @@ VALUE_ATTACK = 8.0
 VALUE_DEFEND = 12.0
 VALUE_RESUPPLY = 9.0
 VALUE_GARRISON = 11.0  # valor de mantener una guarnición en un fuerte de frente
-THREAT_RADIUS = 8      # distancia Manhattan a la que un enemigo "amenaza" un fuerte
-GARRISON_RADIUS = 12   # radio Manhattan que vuelve "de frente" a un fuerte propio
+THREAT_RADIUS = 8      # distancia hexagonal a la que un enemigo "amenaza" un fuerte
+GARRISON_RADIUS = 12   # radio hexagonal que vuelve "de frente" a un fuerte propio
 APPROACH_BOOST = 1.5   # urgencia extra si la amenaza se está acercando
 DAMAGED_FRACTION = 0.5  # debajo de esta fracción de tropas, considerar reabastecer
 FOOD_LOW = 40          # debajo de esta comida, buscar dónde alimentarse
-GROUP_RADIUS = 6       # radio Manhattan del fuego concentrado (niveles con `agrupa`)
-DANGER_RADIUS = 2      # radio Manhattan de la zona de peligro de un enemigo fuerte
+GROUP_RADIUS = 6       # radio hexagonal del fuego concentrado (niveles con `agrupa`)
+DANGER_RADIUS = 2      # radio hexagonal de la zona de peligro de un enemigo fuerte
 DANGER_COST = 10.0     # costo extra por tile peligroso (fuerza el rodeo)
 
 
@@ -333,7 +334,7 @@ class AIPlayer:
             # (contar los lejanos lleva a ataques suicidas de a uno).
             local_strength = sum(
                 s for a, s in my_strengths
-                if _manhattan(a.position, enemy.position) <= GROUP_RADIUS
+                if hex_distance(a.position, enemy.position) <= GROUP_RADIUS
                 or a.id == army.id
             )
             combined = local_strength / enemy_strength
@@ -426,7 +427,7 @@ class AIPlayer:
             if fort.owner != self.player_id:
                 continue
             nearest = min(
-                (_manhattan(e.position, fort.position) for e in enemies),
+                (hex_distance(e.position, fort.position) for e in enemies),
                 default=GARRISON_RADIUS + 1,
             )
             if nearest <= GARRISON_RADIUS:
@@ -453,7 +454,7 @@ class AIPlayer:
         mine = sorted(game.armies_of(self.player_id), key=lambda a: a.id)
 
         def near_enemy(a: Army) -> bool:
-            return any(_manhattan(a.position, e.position) <= GROUP_RADIUS for e in enemies)
+            return any(hex_distance(a.position, e.position) <= GROUP_RADIUS for e in enemies)
 
         orders: list[Order] = []
         used: set[int] = set()
@@ -463,7 +464,7 @@ class AIPlayer:
             for b in mine:
                 if b.id == a.id or b.id in used or b.id in reorganized:
                     continue
-                if not _adjacent(a.position, b.position) or near_enemy(b):
+                if not are_adjacent(a.position, b.position) or near_enemy(b):
                     continue
                 if a.total_troops + b.total_troops > max_size:
                     continue
@@ -545,19 +546,14 @@ class AIPlayer:
             if grouping:
                 local_strength = sum(
                     s for a, s in my_strengths
-                    if _manhattan(a.position, enemy.position) <= GROUP_RADIUS
+                    if hex_distance(a.position, enemy.position) <= GROUP_RADIUS
                     or a.id == army.id
                 )
                 if local_strength / enemy_strength >= threshold:
                     continue  # el grupo puede con él
-            ex, ey = enemy.position
-            for dx in range(-DANGER_RADIUS, DANGER_RADIUS + 1):
-                for dy in range(-DANGER_RADIUS, DANGER_RADIUS + 1):
-                    if abs(dx) + abs(dy) > DANGER_RADIUS:
-                        continue
-                    pos = (ex + dx, ey + dy)
-                    if game.world.in_bounds(pos):
-                        danger[pos] = danger.get(pos, 0.0) + DANGER_COST
+            for pos in hex_disk(enemy.position, DANGER_RADIUS):
+                if game.world.in_bounds(pos):
+                    danger[pos] = danger.get(pos, 0.0) + DANGER_COST
         return danger
 
     # --- detección de amenazas y memoria ---------------------------------------
@@ -573,7 +569,7 @@ class AIPlayer:
                 continue
             nearest: tuple[Army, int] | None = None
             for enemy in enemies:
-                d = _manhattan(enemy.position, fort.position)
+                d = hex_distance(enemy.position, fort.position)
                 if d <= THREAT_RADIUS and (nearest is None or d < nearest[1]):
                     nearest = (enemy, d)
             if nearest is not None:
@@ -588,7 +584,7 @@ class AIPlayer:
             self._enemy_min_dist = {}
             return
         self._enemy_min_dist = {
-            enemy.id: min(_manhattan(enemy.position, fp) for fp in my_forts)
+            enemy.id: min(hex_distance(enemy.position, fp) for fp in my_forts)
             for enemy in enemies
         }
 
@@ -606,14 +602,6 @@ def _strength(army: Army, classes: dict[str, UnitClass]) -> float:
         if count > 0
     )
     return base * (0.5 + min(army.xp, 100) / 200.0) * (0.5 + min(army.food, 100) / 200.0)
-
-
-def _manhattan(a: Coord, b: Coord) -> int:
-    return abs(a[0] - b[0]) + abs(a[1] - b[1])
-
-
-def _adjacent(a: Coord, b: Coord) -> bool:
-    return _manhattan(a, b) == 1
 
 
 def _split_composition(army: Army) -> tuple[tuple[str, int], ...] | None:

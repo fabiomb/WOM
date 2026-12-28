@@ -32,7 +32,7 @@ from wom.core.victory import VictoryMode
 from wom.core.worldmap import WorldMap
 from wom.paths import resource_root, user_root
 
-SCENARIO_FORMAT_VERSION = 1
+SCENARIO_FORMAT_VERSION = 2
 SCENARIO_EXT = ".wom"
 JSON_NAME = "scenario.json"
 IMAGE_NAME = "image.png"

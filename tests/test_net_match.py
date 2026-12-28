@@ -103,7 +103,7 @@ def test_sala_manda_setup_a_todos_y_arranca_con_todos_listos():
 
 
 def test_lockstep_dos_jugadores_en_sync():
-    sink, runner, setups = _start_match(seed=4, n=2)
+    sink, runner, setups = _start_match(seed=2, n=2)
     clients = _client_games(setups)
     assert all(g.to_dict() == runner.game.to_dict() for g in clients.values())
     ais = {0: AIPlayer(0, "facil"), 1: AIPlayer(1, "facil")}

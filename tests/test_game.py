@@ -7,6 +7,7 @@ import pytest
 from wom.core.army import Army
 from wom.core.config import load_game_config, load_unit_classes
 from wom.core.game import Game, Player
+from wom.core.hexgrid import are_adjacent, hex_neighbor, hex_opposite_pairs
 from wom.core.orders import (
     CreateArmyOrder,
     MoveOrder,
@@ -157,40 +158,46 @@ def test_split_army_order_se_aplica_en_el_turno():
 
 
 def test_trabado_por_lados_opuestos_no_escapa():
-    game = _make_game()
-    army = game.spawn_army(0, (3, 2), {"soldado": 10})
-    game.spawn_army(1, (3, 1), {"soldado": 10})  # Norte
-    game.spawn_army(1, (3, 3), {"soldado": 10})  # Sur (eje vertical cerrado)
-    game.run_turn([MoveOrder(army_id=army.id, path=((2, 2), (1, 2)))])
-    assert army.position == (3, 2)  # no pudo escapar lateralmente
-    assert army.path == []  # la ruta de fuga se descartó
+    # Prueba los 3 ejes hexagonales opuestos (E/O, NE/SO, NO/SE)
+    for a, b in hex_opposite_pairs((3, 2)):
+        game = _make_game()
+        army = game.spawn_army(0, (3, 2), {"soldado": 10})
+        game.spawn_army(1, a, {"soldado": 10})
+        game.spawn_army(1, b, {"soldado": 10})
+        # Busca un vecino libre al que intentar escapar
+        escape = next(n for n in game.world.neighbors((3, 2)) if n not in (a, b))
+        game.run_turn([MoveOrder(army_id=army.id, path=(escape,))])
+        assert army.position == (3, 2)  # no pudo escapar lateralmente
+        assert army.path == []  # la ruta de fuga se descartó
 
 
 def test_trabado_en_dos_lados_contiguos_si_escapa():
     game = _make_game()
     army = game.spawn_army(0, (3, 2), {"soldado": 10})
-    game.spawn_army(1, (3, 1), {"soldado": 10})  # Norte
-    game.spawn_army(1, (2, 2), {"soldado": 10})  # Oeste (lados contiguos)
-    game.run_turn([MoveOrder(army_id=army.id, path=((4, 2),))])
-    assert army.position == (4, 2)  # lados contiguos no traban: escapa
+    game.spawn_army(1, hex_neighbor((3, 2), "ne"), {"soldado": 10})  # NE
+    game.spawn_army(1, hex_neighbor((3, 2), "se"), {"soldado": 10})  # SE (no opuestos)
+    game.run_turn([MoveOrder(army_id=army.id, path=(hex_neighbor((3, 2), "w"),))])
+    assert army.position == hex_neighbor((3, 2), "w")  # lados no opuestos no traban
 
 
 def test_trabado_puede_atacar_a_quien_lo_rodea():
     game = _make_game()
     game.config["batalla"]["sigma_aleatoriedad"] = 0.0
     army = game.spawn_army(0, (3, 2), {"soldado": 100})
-    enemy_n = game.spawn_army(1, (3, 1), {"soldado": 5})  # Norte (lo atacará)
-    game.spawn_army(1, (3, 3), {"soldado": 10})  # Sur (cierra el eje)
-    game.run_turn([MoveOrder(army_id=army.id, path=((3, 1),))])
+    ne = hex_neighbor((3, 2), "ne")
+    sw = hex_neighbor((3, 2), "sw")
+    enemy_ne = game.spawn_army(1, ne, {"soldado": 5})  # NE (lo atacará)
+    game.spawn_army(1, sw, {"soldado": 10})  # SO (cierra el eje opuesto)
+    game.run_turn([MoveOrder(army_id=army.id, path=(ne,))])
     # aunque trabado, puede embestir a un enemigo contiguo: hubo batalla
-    assert enemy_n not in game.armies or enemy_n.position != (3, 1)
+    assert enemy_ne not in game.armies or enemy_ne.position != ne
 
 
 def test_no_se_escurre_entre_dos_enemigos():
     game = _make_game()
     army = game.spawn_army(0, (1, 2), {"soldado": 10})  # velocidad 3
-    game.spawn_army(1, (3, 1), {"soldado": 10})  # Norte de (3,2)
-    game.spawn_army(1, (3, 3), {"soldado": 10})  # Sur de (3,2)
+    game.spawn_army(1, hex_neighbor((3, 2), "ne"), {"soldado": 10})  # NE de (3,2)
+    game.spawn_army(1, hex_neighbor((3, 2), "sw"), {"soldado": 10})  # SO de (3,2)
     # intenta pasar en línea recta por (3,2), que está trabado
     game.run_turn([MoveOrder(army_id=army.id, path=((2, 2), (3, 2), (4, 2)))])
     assert army.position == (3, 2)  # queda atrapado entre ambos, no se cuela
@@ -566,7 +573,7 @@ def test_dividir_ejercito():
     a.xp, a.food = 77, 55
     new = game.split_army(a.id, {"arquero": 10, "soldado": 5})
     assert new is not None and new.owner == 0
-    assert abs(new.position[0] - 2) + abs(new.position[1] - 1) == 1  # aledaño
+    assert are_adjacent(new.position, (2, 1))  # aledaño en grilla hex
     assert new.composition == {"arquero": 10, "soldado": 5}
     assert a.composition == {"soldado": 25, "arquero": 0}
     assert new.xp == 77 and new.food == 55  # hereda XP y comida
@@ -584,8 +591,7 @@ def test_dividir_invalido():
 def test_dividir_sin_tile_libre():
     game = _make_game()
     a = game.spawn_army(0, (1, 0), {"soldado": 30})  # borde superior
-    game.spawn_army(0, (0, 0), {"soldado": 5})
-    game.spawn_army(0, (2, 0), {"soldado": 5})
-    game.spawn_army(0, (1, 1), {"soldado": 5})
+    for nb in game.world.neighbors((1, 0)):
+        game.spawn_army(0, nb, {"soldado": 5})
     assert game.split_army(a.id, {"soldado": 10}) is None
     assert a.composition == {"soldado": 30}  # nada cambió

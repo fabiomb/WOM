@@ -45,6 +45,7 @@ from wom.core.battle import (
     resolve_battle,
 )
 from wom.core.config import UnitClass, load_game_config, load_unit_classes
+from wom.core.hexgrid import are_adjacent, hex_distance, hex_opposite_pairs
 from wom.core.mapgen import MapParams, generate_map
 from wom.core.pathfind import army_terrain_costs
 from wom.core.orders import (
@@ -123,6 +124,11 @@ class Game:
     # inicial primero, retirada incluida). Lo consume la UI para animar el
     # movimiento; transitorio como last_battles, no se serializa.
     last_moves: dict[int, list[Coord]] = field(default_factory=dict)
+    # Telemetría transitoria del último turno para feedback visual en la UI
+    # (capturas, bajas efectivas y producción); no se serializa.
+    last_captures: list[tuple[Coord, int, str]] = field(default_factory=list)
+    last_casualties: list[tuple[Coord, int, int]] = field(default_factory=list)
+    last_production: list[tuple[Coord, int, str]] = field(default_factory=list)
     _battle_queue: list[tuple[int, int]] = field(default_factory=list)
 
     @classmethod
@@ -219,6 +225,9 @@ class Game:
         self.last_clashes.clear()
         self.last_retreats.clear()
         self.last_moves.clear()
+        self.last_captures.clear()
+        self.last_casualties.clear()
+        self.last_production.clear()
         self._battle_queue.clear()
         self._apply_orders(orders)
         self._move_armies()
@@ -342,12 +351,16 @@ class Game:
         self.last_battles.append((defender.position, result.outcome.name))
         self.last_clashes.append((attacker.id, defender.id))
         self.battles_fought += 1
-        self.players[attacker.owner].troops_lost += attacker.apply_losses(
-            result.attacker_losses
-        )
-        self.players[defender.owner].troops_lost += defender.apply_losses(
-            result.defender_losses
-        )
+        atk_pos = attacker.position
+        def_pos = defender.position
+        atk_lost = attacker.apply_losses(result.attacker_losses)
+        def_lost = defender.apply_losses(result.defender_losses)
+        self.players[attacker.owner].troops_lost += atk_lost
+        self.players[defender.owner].troops_lost += def_lost
+        if atk_lost > 0:
+            self.last_casualties.append((atk_pos, attacker.owner, atk_lost))
+        if def_lost > 0:
+            self.last_casualties.append((def_pos, defender.owner, def_lost))
         attacker.xp += result.attacker_xp_delta
         defender.xp += result.defender_xp_delta
         if result.outcome in ATTACKER_FALLS_BACK:
@@ -373,9 +386,9 @@ class Game:
         ]
         if not options:
             return  # rodeado: se queda y probablemente vuelva a pelear
-        far = max(_manhattan(pos, enemy_pos) for pos in options)
+        far = max(hex_distance(pos, enemy_pos) for pos in options)
         destination = self.rng.choice(
-            [pos for pos in options if _manhattan(pos, enemy_pos) == far]
+            [pos for pos in options if hex_distance(pos, enemy_pos) == far]
         )
         self.last_retreats.add(army.id)
         self._record_move(army.id, army.position, destination)
@@ -392,11 +405,17 @@ class Game:
                 site.owner = occupant.owner
                 if isinstance(site, Fort):
                     site.reserve = {}  # la guarnición en reserva se dispersa
+                    kind = "fort"
+                else:
+                    kind = "town"
+                self.last_captures.append((site.position, occupant.owner, kind))
 
     def _produce(self) -> None:
+        food_gain = self.config["comida_por_town"]
         for town in self.world.towns:
-            if town.owner >= 0:
-                self.players[town.owner].food += self.config["comida_por_town"]
+            if town.owner >= 0 and food_gain > 0:
+                self.players[town.owner].food += food_gain
+                self.last_production.append((town.position, food_gain, "food"))
         rate = self.config["tasa_produccion_fort"]
         max_reserve = self.config["max_reserva_fort"]
         for player in self.players:
@@ -415,6 +434,7 @@ class Game:
                 if troops <= 0:
                     continue
                 self._add_to_reserve(fort, troops)
+                self.last_production.append((fort.position, troops, "troops"))
                 player.food = max(0, player.food - math.ceil(troops / rate))
 
     def _enemy_on(self, pos: Coord, player_id: int) -> bool:
@@ -425,19 +445,16 @@ class Game:
     def _is_pinned(self, army: Army) -> bool:
         """¿Está el ejército 'trabado' por enemigos en lados opuestos?
 
-        Tener enemigos a ambos lados de un eje (Norte y Sur, o Este y Oeste)
-        —caso particular de estar rodeado— le impide escapar a un tile libre:
-        solo puede atacar a quienes lo rodean o pasar el turno. Enemigos en
-        dos lados contiguos (p. ej. Norte y Este) NO lo traban.
+        Tener enemigos en extremos opuestos de cualquiera de los 3 ejes
+        hexagonales (E/O, NE/SO o NO/SE) —caso particular de estar rodeado—
+        le impide escapar a un tile libre: solo puede atacar a quienes lo
+        rodean o pasar el turno. Enemigos en lados no opuestos (p. ej. E y
+        NE) NO lo traban.
         """
-        x, y = army.position
-        horiz = self._enemy_on((x - 1, y), army.owner) and self._enemy_on(
-            (x + 1, y), army.owner
+        return any(
+            self._enemy_on(a, army.owner) and self._enemy_on(b, army.owner)
+            for a, b in hex_opposite_pairs(army.position)
         )
-        vert = self._enemy_on((x, y - 1), army.owner) and self._enemy_on(
-            (x, y + 1), army.owner
-        )
-        return horiz or vert
 
     def _add_to_reserve(self, fort: Fort, total: int) -> None:
         """Acumula tropas nuevas en la reserva, en partes iguales por clase."""
@@ -538,7 +555,7 @@ class Game:
             return False
         if source.owner != target.owner:
             return False
-        if not _adjacent(source.position, target.position):
+        if not are_adjacent(source.position, target.position):
             return False
         moved = {c: n for c, n in composition.items() if n > 0}
         total_moved = sum(moved.values())
@@ -651,7 +668,13 @@ class Game:
         self.next_army_id = fresh.next_army_id
         self.rng.setstate(fresh.rng.getstate())
         for transient in (
-            self.last_battles, self.last_clashes, self.last_moves, self._battle_queue
+            self.last_battles,
+            self.last_clashes,
+            self.last_moves,
+            self.last_captures,
+            self.last_casualties,
+            self.last_production,
+            self._battle_queue,
         ):
             transient.clear()
         self.last_retreats.clear()
@@ -702,11 +725,3 @@ def _encode_rng_state(state: tuple) -> list:
 def _decode_rng_state(data: list) -> tuple:
     version, internal, gauss_next = data
     return (version, tuple(internal), gauss_next)
-
-
-def _adjacent(a: Coord, b: Coord) -> bool:
-    return abs(a[0] - b[0]) + abs(a[1] - b[1]) == 1
-
-
-def _manhattan(a: Coord, b: Coord) -> int:
-    return abs(a[0] - b[0]) + abs(a[1] - b[1])

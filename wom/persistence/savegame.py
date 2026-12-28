@@ -15,7 +15,7 @@ from pathlib import Path
 from wom.core.game import Game
 from wom.paths import user_root
 
-SAVE_FORMAT_VERSION = 1
+SAVE_FORMAT_VERSION = 2
 SAVES_DIR = user_root() / "saves"
 
 

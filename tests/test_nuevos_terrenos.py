@@ -10,11 +10,10 @@ import random
 from collections import Counter
 
 from wom.core.config import load_game_config, load_unit_classes
+from wom.core.hexgrid import hex_neighbors
 from wom.core.mapgen import MapParams, _is_fully_connected, generate_map
 from wom.core.pathfind import army_terrain_costs
 from wom.core.worldmap import CHAR_TO_TERRAIN, TERRAIN_TO_CHAR, Terrain, WorldMap
-
-_ORTHO = ((1, 0), (-1, 0), (0, 1), (0, -1))
 
 
 # --- modelo y serialización -------------------------------------------------
@@ -98,9 +97,9 @@ def test_pantano_siempre_junto_al_agua():
                 if world.tiles[y][x] is not Terrain.MARSH:
                     continue
                 assert any(
-                    world.in_bounds((x + dx, y + dy))
-                    and world.tiles[y + dy][x + dx] is Terrain.WATER
-                    for dx, dy in _ORTHO
+                    world.in_bounds(nb)
+                    and world.tiles[nb[1]][nb[0]] is Terrain.WATER
+                    for nb in hex_neighbors((x, y))
                 ), f"pantano en {(x, y)} sin agua adyacente"
 
 

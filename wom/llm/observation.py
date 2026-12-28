@@ -21,7 +21,8 @@ _TERRAIN_GLYPH = {
     Terrain.MOUNTAIN: "^",
     Terrain.WATER: "~",
     Terrain.BRIDGE_H: "=",
-    Terrain.BRIDGE_V: "=",
+    Terrain.BRIDGE_NE: "=",
+    Terrain.BRIDGE_NW: "=",
     Terrain.FOREST_LIGHT: ",",
     Terrain.MOUNTAIN_LIGHT: "n",
     Terrain.MARSH: "%",
@@ -127,13 +128,14 @@ def _ascii_map(game: Game, player_id: int) -> list[str]:
         cells = []
         for x in range(world.width):
             cells.append(overlay.get((x, y)) or _TERRAIN_GLYPH[world.terrain_at((x, y))])
-        rows.append(f"{y:>2} " + "".join(cells))
+        indent = " " if (y & 1) else ""
+        rows.append(f"{y:>2} {indent}" + " ".join(cells))
     return rows
 
 
 def _column_header(width: int) -> str:
     """Fila de encabezado con el dígito de las unidades de cada columna."""
-    return "   " + "".join(str(x % 10) for x in range(width))
+    return "   " + " ".join(str(x % 10) for x in range(width))
 
 
 def render_text(game: Game, player_id: int) -> str:
