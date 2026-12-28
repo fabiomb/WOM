@@ -45,11 +45,19 @@ def main() -> None:
     )
     bs = BattleScreen(battle, human_owner=0, enemy_level="medio")
     bs.phase = "fighting"
-    for _ in range(140):  # ~4.6 s de combate
+    for step_idx in range(140):  # ~4.6 s de combate
+        if step_idx == 120:
+            battle.use_ability(0, "shield_wall")
         bs.ai.update(battle, 1 / 30)
         battle.step(1 / 30)
+        hits = list(battle.hit_events)
         bs._spawn_arrows()
         bs._age_arrows(1 / 30)
+        bs._process_hits(hits)
+        bs._process_ability_events(list(battle.ability_events))
+        bs._age_hits(1 / 30)
+        bs._update_anim(1 / 30, extra_attackers={a for a, _, _ in hits})
+        bs.vfx.update(1 / 30)
     # Un grupo propio seleccionado, para mostrar los anillos de selección.
     mine = sorted(
         (u for u in battle.units if u.owner == 0 and u.active), key=lambda u: u.x

@@ -312,3 +312,179 @@ def test_encare_por_bando_en_la_formacion_inicial(screen):
     assert not bs._unit_anim  # todavía no hay estado de animación
     assert bs._default_facing(battle.attacker_owner) == 1
     assert bs._default_facing(battle.defender_owner) == -1
+
+
+def _terrain_battle(terrain: Terrain):
+    tiles = [[terrain] * 10 for _ in range(8)]
+    world = WorldMap(width=10, height=8, tiles=tiles)
+    a = Army(
+        id=0, owner=0, position=(2, 2),
+        composition={"soldado": 25, "arquero": 15, "caballero": 10},
+    )
+    d = Army(
+        id=1, owner=1, position=(6, 2),
+        composition={"soldado": 25, "arquero": 10, "partisano": 15},
+    )
+    return build_tactical_battle(
+        a, d, world, load_unit_classes(), load_game_config()["batalla"], random.Random(9)
+    )
+
+
+class _FakeNet:
+    """Doble mínimo de NetGame para verificar el ruteo de habilidades y VFX en red."""
+
+    def __init__(self, *, is_host: bool = False):
+        self.is_host = is_host
+        self.phase = "fighting"
+        self.countdown = 0.0
+        self.abilities_sent: list[str] = []
+        self._hits: list[tuple[int, int, str]] = []
+        self._ability_evs: list[tuple[int, str]] = []
+        self._arrows: list[list[float]] = []
+
+    def battle_phase(self) -> str:
+        return self.phase
+
+    def battle_countdown(self) -> float:
+        return self.countdown
+
+    def battle_interpolate(self, dt: float) -> None:
+        pass
+
+    def battle_arrows(self):
+        out, self._arrows = self._arrows, []
+        return out
+
+    def battle_hits(self):
+        out, self._hits = self._hits, []
+        return out
+
+    def battle_ability_events(self):
+        out, self._ability_evs = self._ability_evs, []
+        return out
+
+    def battle_use_ability(self, ability_id: str) -> None:
+        self.abilities_sent.append(ability_id)
+
+
+def test_habilidades_teclas_qwe_y_clic_single_player(screen):
+    bs = BattleScreen(_battle(), human_owner=0)
+    # En preparación, Q no dispara ni el clic en el dock abre caja de arrastre.
+    bs.handle_event(pygame.event.Event(pygame.KEYDOWN, {"key": pygame.K_q}))
+    assert bs.battle.ability_state(0)["shield_wall"][0] == 0.0
+    sw_rect = bs._ability_rects["shield_wall"]
+    bs.handle_event(
+        pygame.event.Event(pygame.MOUSEBUTTONDOWN, {"pos": sw_rect.center, "button": 1})
+    )
+    assert bs._drag_start is None
+    assert bs.battle.ability_state(0)["shield_wall"][0] == 0.0
+
+    # En combate, Q / W / E y clic en botones activan las habilidades.
+    bs.phase = "fighting"
+    bs.handle_event(pygame.event.Event(pygame.KEYDOWN, {"key": pygame.K_q}))
+    assert bs.battle.ability_state(0)["shield_wall"][0] > 0.0
+
+    av_rect = bs._ability_rects["arrow_volley"]
+    bs.handle_event(
+        pygame.event.Event(pygame.MOUSEBUTTONDOWN, {"pos": av_rect.center, "button": 1})
+    )
+    assert bs._drag_start is None  # consumió el clic
+    assert bs.battle.ability_state(0)["arrow_volley"][0] > 0.0
+
+    bs.handle_event(pygame.event.Event(pygame.KEYDOWN, {"key": pygame.K_e}))
+    assert bs.battle.ability_state(0)["war_cry"][0] > 0.0
+    bs.draw(screen)
+
+
+def test_habilidades_en_red_enrutan_por_net(screen):
+    net = _FakeNet(is_host=False)
+    snd = _RecSound()
+    battle = _battle()
+    bs = BattleScreen(battle, human_owner=0, net=net, participant=True, sound=snd)
+    bs.phase = "fighting"
+
+    bs.handle_event(pygame.event.Event(pygame.KEYDOWN, {"key": pygame.K_q}))
+    wc_rect = bs._ability_rects["war_cry"]
+    bs.handle_event(
+        pygame.event.Event(pygame.MOUSEBUTTONDOWN, {"pos": wc_rect.center, "button": 1})
+    )
+    assert net.abilities_sent == ["shield_wall", "war_cry"]
+    assert bs._drag_start is None
+
+    # El cliente también procesa hits + ability_events recibidos por red.
+    atk = next(u for u in battle.units if u.owner == 0 and u.class_id == "soldado")
+    tgt = next(u for u in battle.units if u.owner == 1)
+    net._hits.append((atk.id, tgt.id, "flank"))
+    net._ability_evs.append((0, "war_cry"))
+    bs._update_net(0.03)
+    assert tgt.id in bs._unit_hit
+    assert bs._unit_anim[atk.id]["attack_t"] is not None
+    assert ("attack", atk.class_id) in snd.events
+    assert "turn_horn" in snd.events
+    assert any(t.text == "¡FLANCO!" for t in bs.vfx.texts)
+    assert any(t.text == "¡GRITO DE GUERRA!" for t in bs.vfx.texts)
+
+
+def test_flechas_parabolicas_y_flechas_clavadas(screen):
+    bs = BattleScreen(_battle(), human_owner=0)
+    bs.phase = "fighting"
+    arrow = bs._make_arrow(2.0, 4.0, 12.0, 4.0)
+    assert 0.8 <= arrow["arc"] <= 3.2
+    assert 0.24 <= arrow["dur"] <= 0.45
+    bs._arrows.append(arrow)
+    bs.draw(screen)  # dibuja en vuelo parabólico con sombra
+
+    # Al completar dur, desaparece del aire y se clava en el suelo.
+    bs._age_arrows(arrow["dur"] + 0.01)
+    assert not bs._arrows
+    assert len(bs._stuck_arrows) == 1
+    bs.draw(screen)  # dibuja flecha clavada
+
+    # Expira tras STUCK_ARROW_LIFE (4.5s).
+    bs._age_arrows(5.0)
+    assert not bs._stuck_arrows
+
+
+@pytest.mark.parametrize("terrain", [Terrain.FOREST, Terrain.MOUNTAIN, Terrain.MARSH])
+def test_render_obstaculos_terreno_y_fuerte(screen, terrain):
+    battle = _terrain_battle(terrain)
+    assert battle.obstacles  # forest/mountain/marsh generan obstáculos reales
+    bs = BattleScreen(battle, human_owner=0)
+    bs.phase = "fighting"
+    bs.battle.use_ability(0, "shield_wall")
+    bs.battle.use_ability(0, "arrow_volley")
+    bs.battle.use_ability(0, "war_cry")
+    bs.battle.step(0.05)
+    bs._process_ability_events(list(bs.battle.ability_events))
+    bs.vfx.update(0.05)
+    bs.draw(screen)  # atmósfera + obstáculos ordenados + auras sin errores
+
+    # También renderiza fuerte con insignia de defensa atrincherada.
+    fort_bs = BattleScreen(_fort_battle(), human_owner=0)
+    fort_bs.phase = "fighting"
+    fort_bs.draw(screen)
+
+
+def test_hit_flash_y_vfx_en_carga_y_flanco(screen):
+    battle = _battle()
+    bs = BattleScreen(battle, human_owner=0)
+    bs.phase = "fighting"
+    atk = next(u for u in battle.units if u.owner == 0)
+    tgt = next(u for u in battle.units if u.owner == 1)
+
+    bs._process_hits([(atk.id, tgt.id, "charge")])
+    assert tgt.id in bs._unit_hit
+    assert bs._unit_hit[tgt.id]["timer"] > 0.0
+    assert bs.vfx.shake.amplitude >= 6.5
+    assert len(bs.vfx.particles) >= 16
+    assert any(t.text == "¡CARGA!" for t in bs.vfx.texts)
+    bs.draw(screen)  # renderiza sprite con flash blanco + partículas + texto
+
+    bs.vfx.clear()
+    bs._process_hits([(atk.id, tgt.id, "flank")])
+    assert bs.vfx.shake.amplitude == pytest.approx(4.0)
+    assert any(t.text == "¡FLANCO!" for t in bs.vfx.texts)
+
+    # El hit-flash expira después de 0.12s.
+    bs._age_hits(0.20)
+    assert tgt.id not in bs._unit_hit
