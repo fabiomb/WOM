@@ -287,3 +287,37 @@ Sección con mapas predefinidos para poder jugar escenarios, tropas y mapa ya di
 ## 13 Zoom en batalla
 
 Dos escenarios posibles: contra un castillo, en terreno abierto
+
+---
+
+## 14. Overhaul "Warriors of Metal" (v0.9 / Fases 1–6)
+
+Evolución integral de la arquitectura, el arte y la profundidad táctica manteniendo inalterada la separación estricta de capas (`wom/core/` sigue sin importar `pygame`). La documentación maestra completa fase por fase vive en [`docs/overhaul_v1.md`](overhaul_v1.md).
+
+### 14.1 Nuevos módulos y configuración
+
+| Capa | Módulo / Archivo | Responsabilidad |
+| :--- | :--- | :--- |
+| `core/` | `wom/core/hexgrid.py` | Geometría y topología de grilla hexagonal **pointy-top odd-r** (`hex_neighbors`, `hex_distance`, `hex_opposite_pairs`, `hex_disk`, conversiones cúbicas y a píxel/mundo). |
+| `core/` | `wom/core/combat_preview.py` | Previsión determinista de batallas (`predict_battle` → 5 niveles, sin RNG) y marcadores de fin de turno en rutas (`path_turn_markers`). |
+| `core/` | `wom/core/vision.py` | Niebla de guerra opcional: radios de visión por fuerte/pueblo/ejército, bonos por Partisano, montaña/colina y facción, y sigilo de `ambush`. |
+| `config/` | `data/config/factions.json` | 4 facciones jugables (`guardia_hierro`, `horda_carmesi`, `cazadores_sombra`, `hijos_pantano`) cargadas por `wom/core/config.py`. |
+| `ui/` | `wom/ui/fonts.py` | Cargador cacheado de tipografías temáticas Dark Fantasy (`data/fonts/`: Cinzel + Alegreya Sans) con fallback seguro. |
+| `ui/` | `wom/ui/chrome.py` | Componentes metálicos reutilizables (paneles forjados de obsidiana/bronce, botones biselados, barras de estado y escudos heráldicos). |
+| `ui/` | `wom/ui/minimap.py` | `HexMinimap`: minimapa hexagonal cacheado con fuertes, pueblos, ejércitos, niebla de guerra, viewport de zoom y navegación por clic. |
+| `ui/` | `wom/ui/vfx.py` | Motor VFX en Python puro (sin `pygame`, RNG propio de presentación): `VfxSystem`, `Particle`, `FloatingText`, `ScreenShake` y ondas ambientales. |
+| `ui/` | `wom/ui/transition.py` | `ScreenFade`: transición de fundido oscuro (~0.22 s) no bloqueante entre pantallas. |
+| `ui/` | `wom/ui/atmosphere.py` | Capa atmosférica Dark Fantasy (`AmbientEmbers`, `glow_sprite`/`draw_additive_glow` con `BLEND_RGB_ADD`, `mood_overlay`), conmutable vía `Settings.video_atmosphere`. |
+
+### 14.2 Cambios clave en módulos existentes
+
+- **Mapa hexagonal y puentes de 3 ejes**: `WorldMap` adopta `BRIDGE_H` (`'h'`), `BRIDGE_NE` (`'d'`) y `BRIDGE_NW` (`'u'`); `Game._is_pinned` chequea los 3 ejes opuestos; `wom/ui/tiling.py` calcula costas de 6 bordes y orientación automática de puentes.
+- **Posturas y telemetría (`army.py`, `orders.py`, `game.py`, `battle.py`)**: 4 posturas (`normal`, `entrench`, `forced_march`, `ambush`) aplicadas mediante `SetStanceOrder`; telemetría transitoria (`last_captures`, `last_casualties`, `last_production`) consumida por VFX/SFX.
+- **Combate táctico profundo (`tactical.py`, `tactical_ai.py`, `net_battle.py`, `battle_screen.py`)**: obstáculos `FieldFeature` (`tree_grove`, `rock_ridge`, `bog_pool`), carga de caballería (`×1.45`), flanqueo (`×1.25`), moral visible (`0..100`), 3 habilidades de comandante (`Q`/`W`/`E`) sincronizadas por red (`hits`, `morale`, `abilities`, `ability_events`) y render 2.5D con sombras de contacto y flechas parabólicas clavables.
+- **HUD acoplado (`hud.py`)**: layout sin solapamiento sobre canvas lógico `1920×1080` (barra superior `56 px` + consola inferior de mesa de guerra `176 px` en 3 secciones + `HexMinimap`), con micro-barras de composición y retratos al óleo de las 4 clases (`data/assets/portraits/`).
+- **Pipelines y distribución**: spritesheets en `data/assets/sheets/` (`tools/build_assets.py`), 6 SFX procedurales WAV (`tools/gen_sfx.py`), pack de 4 escenarios oficiales (`tools/build_scenarios.py` → `data/scenarios/01..04*.wom`) y `wom.spec` auditado sin dependencias runtime nuevas.
+
+### 14.3 Persistencia y escenarios — Formato v2
+
+- Tanto los savegames (`SAVE_FORMAT_VERSION = 2` en `wom/persistence/savegame.py`) como los contenedores de mapas/escenarios (`SCENARIO_FORMAT_VERSION = 2` en `wom/persistence/scenario.py`) pasaron a **v2** al adoptar la grilla hexagonal `odd-r`, los 3 códigos de puente (`h`/`d`/`u`), `faction` en jugadores, `stance` en ejércitos y `fog_of_war` (+ `explored` en savegames).
+- Los archivos v1 cuadrados se rechazan explícitamente al cargar para evitar estados geométricos incompatibles. Ver detalle del esquema en [`docs/escenarios.md`](escenarios.md) y el desglose completo en [`docs/overhaul_v1.md`](overhaul_v1.md).
