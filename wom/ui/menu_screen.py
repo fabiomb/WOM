@@ -27,9 +27,10 @@ from wom.core.victory import VictoryMode
 from wom.core.worldmap import MAX_PLAYERS
 from wom.persistence.savegame import list_saves, save_info
 from wom.persistence.scenario import list_maps, load_scenario, scenario_info
-from wom.persistence.settings import Settings
+from wom.persistence.settings import Settings, save_settings
 from wom.ui import chrome, fonts, scale, theme
 from wom.ui.assets import ASSETS_DIR
+from wom.ui.atmosphere import AmbientEmbers
 from wom.ui.music import MusicPlayer
 from wom.ui.video import RESOLUTIONS, apply_video_settings
 from wom.ui.videoclip import VideoBackground, can_play_video
@@ -112,9 +113,18 @@ class MenuScreen:
         default_seed: int | None = None,
         music: MusicPlayer | None = None,
         sound=None,
+        settings: Settings | None = None,
     ):
         self.music = music  # None en tests sin audio: Opciones queda inerte
         self.sound = sound  # efectos de sonido (SFX); None en tests sin audio
+        self._explicit_settings = settings is not None
+        self.settings: Settings = (
+            settings
+            if settings is not None
+            else (music.settings if music is not None else Settings())
+        )
+        self._embers = AmbientEmbers(count=24, seed=1301)
+        self._last_ticks = pygame.time.get_ticks()
         self._editing_folder: str | None = None  # buffer mientras se escribe
         self.mode = "main"
         self.action: NewGameChoice | LoadChoice | ScenarioChoice | str | None = None
@@ -329,24 +339,33 @@ class MenuScreen:
             new = settings.sfx_volume + 0.1
             self.sound.set_volume(0.0 if new > 1.001 else new)
 
+    def _persist_settings(self) -> None:
+        if self.music is not None:
+            self.music.save()
+        elif self._explicit_settings:
+            save_settings(self.settings)
+
     def _click_video(self, hit: str) -> None:
         if hit == "back":
             self.mode = "options"
             return
-        if self.music is None:
+        if self.music is None and not self._explicit_settings:
             return
-        settings = self.music.settings
+        settings = self.settings
         if hit == "video_res":
             current = settings.video_resolution
             settings.video_resolution = (
                 _next(RESOLUTIONS, current) if current in RESOLUTIONS else RESOLUTIONS[0]
             )
-            self.music.save()
+            self._persist_settings()
             apply_video_settings(settings)  # se ve el cambio al instante
         elif hit == "video_max":
             settings.video_maximized = not settings.video_maximized
-            self.music.save()
+            self._persist_settings()
             apply_video_settings(settings)
+        elif hit == "video_atmo":
+            settings.video_atmosphere = not settings.video_atmosphere
+            self._persist_settings()
 
     # --- dibujo ----------------------------------------------------------------
 
@@ -374,6 +393,13 @@ class MenuScreen:
             area = pygame.Rect(0, 210, 560, window.height - 270)
             area.centerx = window.centerx
             self._on_scroll = False
+
+        now = pygame.time.get_ticks()
+        dt = min(max(0.0, (now - self._last_ticks) / 1000.0), 0.1)
+        self._last_ticks = now
+        if self.settings.video_atmosphere:
+            self._embers.update(dt)
+            self._embers.draw(surface, window, enabled=True)
 
         self._draw_version(surface, window)
 
@@ -638,11 +664,13 @@ class MenuScreen:
         self._draw_option_rows(surface, area, rows, hint)
 
     def _draw_video(self, surface: pygame.Surface, area: pygame.Rect) -> None:
-        settings = self.music.settings if self.music is not None else Settings()
+        settings = self.settings
         rows = (
             ("video_res", f"Resolución:  {settings.video_resolution}"),
             ("video_max",
              f"Iniciar maximizado:  {'sí' if settings.video_maximized else 'no'}"),
+            ("video_atmo",
+             f"Efectos atmosféricos:  {'Sí' if settings.video_atmosphere else 'No'}"),
         )
         self._draw_option_rows(surface, area, rows, "(click para cambiar)")
 

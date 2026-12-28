@@ -237,12 +237,7 @@ def _apply_tint_and_vignette(
 def _portrait_image(portrait_key: str) -> Image.Image:
     """Retrato pictórico dark fantasy por clan/unidad."""
     if portrait_key == "swamp_warrior":
-        # Recorte pictórico del guerrero salvaje en victory.png (sin texto superior)
-        src = _load_rgb(ASSETS_DIR / "victory.png")
-        w, h = src.size
-        crop = src.crop((int(w * 0.21), int(h * 0.14), int(w * 0.41), int(h * 0.34)))
-        crop = Image.blend(crop, Image.new("RGB", crop.size, (32, 56, 38)), 0.28)
-        return ImageEnhance.Brightness(crop).enhance(1.18)
+        return _load_rgb(PORTRAITS_DIR / "partisano.png")
     return _load_rgb(PORTRAITS_DIR / portrait_key)
 
 

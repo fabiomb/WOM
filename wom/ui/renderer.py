@@ -24,6 +24,7 @@ from wom.core.worldmap import BRIDGE_TERRAINS, Coord, Terrain
 from wom.ui import chrome, fonts, texture, theme
 from wom.ui.animation import loop_frame
 from wom.ui.assets import Assets, has_unit_animation, load_image, unit_frames
+from wom.ui.atmosphere import draw_additive_glow, mood_overlay
 from wom.ui.camera import Camera
 from wom.ui.pathline import arrow_head, smooth_path, trim_tail
 from wom.ui.tiling import WATERLIKE, dry_edges, ink_group, water_edges
@@ -269,6 +270,7 @@ class MapRenderer:
         combat_preview: BattlePreview | None = None,
         preview_target: Coord | None = None,
         viewer_id: int | None = None,
+        atmosphere: bool = True,
     ) -> None:
         """Dibuja el estado del juego. Con `hide_armies` omite los ejércitos:
         durante la animación de fin de turno los dibuja GameScreen en sus
@@ -286,8 +288,10 @@ class MapRenderer:
         known: set[Coord] | None = (exp | vis) if (use_fog and vis is not None) else None
         try:
             self._draw_terrain(surface, game, anim_time=anim_time)
-            self._draw_vintage(surface, game)
-            self._draw_sites(surface, game, anim_time=anim_time, known=known)
+            self._draw_vintage(surface, game, atmosphere=atmosphere)
+            self._draw_sites(
+                surface, game, anim_time=anim_time, known=known, atmosphere=atmosphere
+            )
             self._draw_hover(surface, game, hover_tile)
             self._draw_crosses(surface, game, hide_new=hide_new_crosses, known=known)
             if use_fog and vis is not None:
@@ -522,7 +526,9 @@ class MapRenderer:
             cached = comp
         return cached
 
-    def _draw_vintage(self, surface: pygame.Surface, game: Game) -> None:
+    def _draw_vintage(
+        self, surface: pygame.Surface, game: Game, *, atmosphere: bool = True
+    ) -> None:
         """Capa de estilo "pergamino": contornos de tinta sobre los límites de
         terreno + textura de papel + viñeta. Se pinta sobre el terreno y antes
         de sitios/ejércitos, para que esos queden nítidos por encima."""
@@ -545,6 +551,8 @@ class MapRenderer:
         if paper is not None:
             surface.blit(paper, self.area.topleft)
         surface.blit(self._vignette(), self.area.topleft)
+        if atmosphere:
+            surface.blit(mood_overlay(self.area.size), self.area.topleft)
         self._draw_chrome(surface, map_rect)
         surface.set_clip(prev_clip)
 
@@ -695,10 +703,12 @@ class MapRenderer:
         *,
         anim_time: float = 0.0,
         known: set[Coord] | None = None,
+        atmosphere: bool = True,
     ) -> None:
         ts = self.tile_size
         shadow = self._ground_shadow(ts * 0.74, ts * 0.24)
         ox, oy = self.area.topleft
+        vis_bounds = self.area.inflate(ts, ts)
         glow_overlay: pygame.Surface | None = None
         for kind, sites in (("fort", game.world.forts), ("town", game.world.towns)):
             icon = self.assets.icons[kind]
@@ -738,6 +748,30 @@ class MapRenderer:
                             (255, 224, 134, int(135 * flicker)),
                             (bx, by),
                             core_r,
+                        )
+                if atmosphere and ts >= 16 and vis_bounds.collidepoint(center):
+                    sx, sy = site.position
+                    if kind == "fort":
+                        flicker = brazier_flicker(sx, sy, anim_time)
+                        bloom_r = max(8, round(ts * 0.62 * (0.92 + 0.08 * flicker)))
+                        draw_additive_glow(
+                            surface,
+                            (center[0], center[1] - int(ts * 0.12)),
+                            bloom_r,
+                            (255, 148, 52),
+                            0.30 * flicker,
+                        )
+                    else:
+                        hearth = 0.88 + 0.12 * math.sin(
+                            anim_time * 2.1 + sx * 1.7 + sy * 2.3
+                        )
+                        bloom_r = max(7, round(ts * 0.48))
+                        draw_additive_glow(
+                            surface,
+                            center,
+                            bloom_r,
+                            (248, 178, 86),
+                            0.18 * hearth,
                         )
                 pygame.draw.polygon(
                     surface,
@@ -966,7 +1000,12 @@ class MapRenderer:
         surface.blit(overlay, overlay.get_rect(center=self.tile_center(pos)))
 
     def draw_clash(
-        self, surface: pygame.Surface, world_pos: tuple[float, float], intensity: float
+        self,
+        surface: pygame.Surface,
+        world_pos: tuple[float, float],
+        intensity: float,
+        *,
+        atmosphere: bool = True,
     ) -> None:
         """Destello y tajos cruzados de acero en el punto de contacto de una
         batalla (fase de choque).
@@ -1010,6 +1049,11 @@ class MapRenderer:
             overlay, steel, (half - diag, half + diag), (half + diag, half - diag), slash_w
         )
         surface.blit(overlay, overlay.get_rect(center=center))
+        if atmosphere:
+            glow_r = max(10, int(ts * (0.55 + 0.50 * intensity)))
+            draw_additive_glow(
+                surface, center, glow_r, (255, 196, 84), 0.35 + 0.30 * intensity
+            )
 
     def _draw_composition_bar(
         self,

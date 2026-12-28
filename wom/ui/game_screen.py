@@ -65,6 +65,7 @@ from wom.ui.animation import (
     spawn_highlight_rings,
 )
 from wom.ui.assets import Assets
+from wom.ui.atmosphere import AmbientEmbers
 from wom.ui.battle_screen import BattleScreen
 from wom.ui.console_overlay import ConsoleOverlay
 from wom.ui.dialogs import TroopPicker
@@ -96,10 +97,13 @@ class GameScreen:
         music=None,
         sound=None,
         llm_runner=None,
+        settings=None,
     ):
         self.game = game
         self.human_id = human_id
         self.ai_level = ai_level  # fallback de nivel para el zoom de batalla
+        self.settings = settings
+        self._embers = AmbientEmbers(count=24, seed=2027)
         # Reproductor de música (opcional): se agacha mientras suena el clip de
         # fin de partida y se restaura cuando termina.
         self.music = music
@@ -251,6 +255,10 @@ class GameScreen:
         """True mientras se escribe en el chat: el loop suspende los atajos
         globales (p. ej. la M del reproductor) para que las teclas vayan acá."""
         return self.chat_active
+
+    def _atmosphere_enabled(self) -> bool:
+        """True si los efectos atmosféricos están habilitados (default True)."""
+        return True if self.settings is None else bool(self.settings.video_atmosphere)
 
     def _animation_elapsed(self) -> float:
         return (pygame.time.get_ticks() - self.animation_start) / 1000.0
@@ -919,6 +927,7 @@ class GameScreen:
             battle, human_owner=self.human_id,
             enemy_level=self._enemy_ai_level(enemy_owner),
             sound=self.sound,
+            atmosphere=self._atmosphere_enabled(),
         )
         self._tactical_active = (attacker_id, defender_id)
 
@@ -963,6 +972,7 @@ class GameScreen:
                     target, human_owner=self.human_id, net=self.net,
                     participant=self.net.battle_is_participant(),
                     sound=self.sound,
+                    atmosphere=self._atmosphere_enabled(),
                 )
 
     def _net_voting(self) -> bool:
@@ -1285,6 +1295,7 @@ class GameScreen:
         combat_preview, preview_target = self._compute_combat_preview(animating)
 
         # Con zoom el mapa excede su área: nada debe pisar el HUD.
+        atmo = self._atmosphere_enabled()
         surface.set_clip(self.renderer.area)
         self.renderer.draw(
             surface, self.game, self.selected_id, self.pending_paths,
@@ -1296,6 +1307,7 @@ class GameScreen:
             combat_preview=combat_preview,
             preview_target=preview_target,
             viewer_id=self.human_id,
+            atmosphere=atmo,
         )
         if animating:
             self._dust_accum += dt
@@ -1366,7 +1378,9 @@ class GameScreen:
                         stance=live.stance if live is not None else "normal",
                     )
                 for point, intensity in self.animation.clash_effects(elapsed):
-                    self.renderer.draw_clash(surface, point, intensity)
+                    self.renderer.draw_clash(
+                        surface, point, intensity, atmosphere=atmo
+                    )
             finally:
                 self.renderer._shake_offset = (0, 0)
         elif self.animation is not None:
@@ -1386,6 +1400,9 @@ class GameScreen:
             else:
                 self.spawn_highlights = []  # cumplió su tiempo
         self.renderer.draw_vfx(surface, self.vfx)
+        if atmo:
+            self._embers.update(dt)
+            self._embers.draw(surface, self.renderer.area, enabled=True)
         surface.set_clip(None)
         selected = (
             self.game.army_by_id(self.selected_id) if self.selected_id is not None else None

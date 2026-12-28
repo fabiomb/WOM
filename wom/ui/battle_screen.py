@@ -57,6 +57,7 @@ from wom.ui.assets import (
     unit_frame_count,
     unit_frames,
 )
+from wom.ui.atmosphere import AmbientEmbers, draw_additive_glow, mood_overlay
 from wom.ui.vfx import VfxSystem
 
 # Fondo del campo abierto (cielo+montañas arriba, pradera abajo) y del fuerte.
@@ -139,10 +140,13 @@ class BattleScreen:
 
     def __init__(
         self, battle: TacticalBattle, human_owner: int, enemy_level: str | None = None,
-        *, net=None, participant: bool = True, sound=None,
+        *, net=None, participant: bool = True, sound=None, atmosphere: bool = True,
     ):
         self.battle = battle
         self.human_owner = human_owner
+        self.atmosphere = bool(atmosphere)
+        self._embers = AmbientEmbers(count=24, seed=3031)
+        self._glow_bursts: list[dict] = []
         # Efectos de sonido (opcional): fragor de batalla + golpes + muertes.
         self.sound = sound
         # Fichas activas el frame anterior (para detectar muertes puntuales) y
@@ -633,7 +637,10 @@ class BattleScreen:
         if self.phase == "planning":
             # Cuenta regresiva en tiempo real; al llegar a 0 empieza el combate.
             self._countdown = max(0.0, self._countdown - min(dt, 0.2))
-            self.vfx.update(min(dt, 0.05))
+            step_dt = min(dt, 0.05)
+            self.vfx.update(step_dt)
+            if self.atmosphere:
+                self._embers.update(step_dt)
             if self._countdown <= 0.0:
                 self.phase = "fighting"
             return
@@ -649,6 +656,9 @@ class BattleScreen:
         self._age_hits(dt)
         self._update_anim(dt, extra_attackers={a for a, _, _ in hits})
         self.vfx.update(dt)
+        if self.atmosphere:
+            self._embers.update(dt)
+            self._age_glow_bursts(dt)
         self._update_sounds(hits=hits)
         self.selected = {uid for uid in self.selected if self._alive(uid)}
         if self.battle.finished and self.result is None:
@@ -681,6 +691,9 @@ class BattleScreen:
         self._age_hits(step_dt)
         self._update_anim(step_dt, extra_attackers={a for a, _, _ in hits})
         self.vfx.update(step_dt)
+        if self.atmosphere:
+            self._embers.update(step_dt)
+            self._age_glow_bursts(step_dt)
         self._update_sounds(hits=hits)
         self.selected = {uid for uid in self.selected if self._alive(uid)}
 
@@ -780,6 +793,11 @@ class BattleScreen:
                     tx, ty - 26, "¡CARGA!", theme.GOLD_BRIGHT,
                     life=1.25, rise_speed=36.0, bold=True,
                 )
+                if self.atmosphere:
+                    self._add_glow_burst(
+                        tx, ty, max(34, int(self.cell * 1.45)),
+                        (255, 204, 92), strength=0.62, life=0.45,
+                    )
             elif tag == "flank":
                 self.vfx.emit_clash_sparks(tx, ty, count=11)
                 self.vfx.shake.amplitude = prev_amp
@@ -790,6 +808,11 @@ class BattleScreen:
                     tx, ty - 24, "¡FLANCO!", (248, 148, 62),
                     life=1.15, rise_speed=32.0, bold=True,
                 )
+                if self.atmosphere:
+                    self._add_glow_burst(
+                        tx, ty, max(28, int(self.cell * 1.25)),
+                        (255, 146, 60), strength=0.54, life=0.40,
+                    )
             else:
                 self.vfx.emit_clash_sparks(tx, ty, count=5)
                 # Los golpes comunes no deben sacudir toda la cámara en cada swing.
@@ -807,6 +830,59 @@ class BattleScreen:
                 expired.append(uid)
         for uid in expired:
             del self._unit_hit[uid]
+
+    def _add_glow_burst(
+        self,
+        x: float,
+        y: float,
+        radius: int,
+        color: tuple[int, int, int],
+        *,
+        strength: float = 0.55,
+        life: float = 0.45,
+    ) -> None:
+        """Agrega un destello aditivo breve en el campo táctico."""
+        self._glow_bursts.append({
+            "x": float(x),
+            "y": float(y),
+            "radius": max(8, int(radius)),
+            "color": color,
+            "strength": float(strength),
+            "t": 0.0,
+            "life": max(0.05, float(life)),
+        })
+        if len(self._glow_bursts) > 24:
+            del self._glow_bursts[:-24]
+
+    def _age_glow_bursts(self, dt: float) -> None:
+        if dt <= 0.0 or not self._glow_bursts:
+            return
+        alive: list[dict] = []
+        for burst in self._glow_bursts:
+            burst["t"] += dt
+            if burst["t"] < burst["life"]:
+                alive.append(burst)
+        self._glow_bursts = alive
+
+    def _draw_atmosphere(self, surface: pygame.Surface) -> None:
+        """Destellos aditivos de cargas/flancos/habilidades y brasas flotantes."""
+        if not self.atmosphere:
+            return
+        sx, sy = self._shake
+        for burst in self._glow_bursts:
+            frac = max(0.0, 1.0 - burst["t"] / burst["life"])
+            strength = burst["strength"] * frac * frac
+            if strength <= 0.01:
+                continue
+            rad = max(6, int(burst["radius"] * (0.75 + 0.45 * (1.0 - frac))))
+            draw_additive_glow(
+                surface,
+                (round(burst["x"]) + sx, round(burst["y"]) + sy),
+                rad,
+                burst["color"],
+                strength,
+            )
+        self._embers.draw(surface, self._area_rect, enabled=True)
 
     def _process_ability_events(self, events: list[tuple[int, str]]) -> None:
         """Dispara estallido visual, texto flotante y cuerno al activar una habilidad."""
@@ -827,9 +903,19 @@ class BattleScreen:
                 for sample in anchor_units[:3]:
                     sx, sy = self.to_px(sample.x, sample.y)
                     self.vfx.emit_capture_burst(sx, sy, color, count=8)
+                    if self.atmosphere:
+                        self._add_glow_burst(
+                            sx, sy, max(26, int(self.cell * 1.15)),
+                            color, strength=0.45, life=0.55,
+                        )
             else:
                 cx, cy = self._area_rect.centerx, self._area_rect.centery
             self.vfx.emit_capture_burst(cx, cy, color, count=18)
+            if self.atmosphere:
+                self._add_glow_burst(
+                    cx, cy - 12, max(48, int(self.cell * 1.95)),
+                    color, strength=0.60, life=0.75,
+                )
             self.vfx.add_text(
                 cx, cy - 34, label, color, life=1.6, rise_speed=26.0, bold=True
             )
@@ -946,6 +1032,8 @@ class BattleScreen:
         surface.set_clip(self._area_rect)
         try:
             self._draw_field(surface)
+            if self.atmosphere:
+                surface.blit(mood_overlay(self._area_rect.size), self._area_rect.topleft)
             self._draw_walls(surface)
             self._draw_bog_pools(surface)
             self._draw_dying(surface)        # cadáveres debajo de las fichas vivas
@@ -954,6 +1042,7 @@ class BattleScreen:
             self._draw_depth_sorted(surface)  # unidades + árboles/riscos por Y
             self._draw_arrows(surface)        # flechas parabólicas en vuelo
             self._draw_vfx(surface)           # chispas, humo, polvo y carteles
+            self._draw_atmosphere(surface)    # brillos aditivos y brasas flotantes
         finally:
             surface.set_clip(prev_clip)
             self._shake = (0, 0)

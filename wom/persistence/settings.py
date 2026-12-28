@@ -31,6 +31,7 @@ class Settings:
     sfx_volume: float = 0.7  # 0.0 a 1.0
     video_resolution: str = "1920x1080"  # tamaño físico de la ventana
     video_maximized: bool = False  # arrancar maximizado
+    video_atmosphere: bool = True  # efectos atmosféricos y brillo aditivo
     # Multijugador por Internet: nombre del jugador y servidores guardados
     # (cada uno: {"name", "host", "port"}). Los administra el navegador de
     # servidores (S6) y se persisten como el resto de las preferencias.
