@@ -1,69 +1,78 @@
-"""Constantes visuales de la UI: colores, tamaños, layout."""
+"""Constantes visuales de la UI: colores, tamaños, layout.
+
+Paleta Dark Fantasy — Warriors of Metal: obsidiana, hierro forjado, bronce
+envejecido, oro brillante y carmesí heráldico, manteniendo compatibilidad con
+todas las constantes previas del proyecto.
+"""
 
 WINDOW_SIZE = (1920, 1080)
 SIDEBAR_WIDTH = 480
+TOPBAR_HEIGHT = 56
+BOTTOMBAR_HEIGHT = 176
 FPS = 60
 
 PLAYER_COLORS = {
-    0: (210, 70, 60),    # jugador humano: rojo
-    1: (70, 110, 210),   # azul
-    2: (80, 175, 80),    # verde
-    3: (225, 195, 70),   # amarillo
+    0: (218, 56, 52),    # jugador 1: carmesí heráldico
+    1: (66, 128, 224),   # jugador 2: azul acero
+    2: (62, 184, 94),    # jugador 3: verde esmeralda
+    3: (234, 188, 56),   # jugador 4: oro imperial
 }
 NEUTRAL_COLOR = (140, 140, 140)
 
-BACKGROUND = (18, 22, 18)
-SIDEBAR_BG = (32, 36, 40)
-TEXT = (225, 225, 225)
+BACKGROUND = (12, 13, 16)
+SIDEBAR_BG = (18, 19, 24)
+PANEL_BG = (16, 16, 21, 228)
+PANEL_BG_SOLID = (20, 21, 27)
+BORDER_IRON = (76, 80, 90)
+BORDER_BRONZE = (162, 126, 70)
+GOLD_BRIGHT = (242, 202, 92)
+CRIMSON_BRIGHT = (206, 52, 46)
+BAR_XP = (88, 164, 226)
+BAR_FOOD = (204, 154, 58)
+BAR_LOW = (208, 62, 54)
+TEXT = (234, 228, 216)
+TEXT_DIM = (156, 150, 140)
 
-# --- estilo "pergamino vintage" del mapa ----------------------------------
-# El grade de cada tile de terreno/agua: primero se DESATURA (acerca a gris)
-# para apagar los verdes/azules saturados, y luego se multiplica por un tinte
-# sepia. Juntos unifican el tileset en un look de mapa antiguo.
-SEPIA_TINT = (212, 175, 120)
-SEPIA_STRENGTH = 0.5   # intensidad del multiply sepia (0 = sin tinte)
-SEPIA_DESAT = 0.55     # fracción de desaturación hacia gris (0 = color pleno)
-# Contornos de tinta sobre los límites de terreno (costas, bosques, montañas).
-# INK_STRENGTH es la opacidad del trazo: 0 = sin contornos (apagado), 1 = tinta
-# plena. Valores intermedios suavizan la línea.
-INK = (0, 0, 0)
-INK_STRENGTH = 0.1
-# Overlay de papel: cuánto se nota la textura de pergamino (0..1).
-PAPER_STRENGTH = 0.65
-# Viñeta: oscurecimiento de los bordes del mapa (efecto scroll quemado).
-VIGNETTE_STRENGTH = 0.55
-# Variación por tile para romper la repetición. Solo espejo horizontal (2
-# variantes): rompe el patrón sin revelar la grilla. El jitter de brillo está
-# en 0 a propósito — un brillo distinto por tile dibuja la grilla en las zonas
-# uniformes; subilo solo si sumás variantes de arte que disimulen los bordes.
+# --- estilo cartográfico Dark Fantasy del mapa ----------------------------
+# Grading sutil que unifica los terrenos en atmósfera sombría sin lavar el
+# color (lejos del sepia pálido).
+SEPIA_TINT = (224, 204, 178)
+SEPIA_STRENGTH = 0.10  # tinte cálido leve (0 = sin tinte)
+SEPIA_DESAT = 0.08     # desaturación muy sutil (0 = color pleno)
+# Contornos de tinta oscura sobre los límites de terreno (costas, bosques, montañas).
+INK = (14, 12, 12)
+INK_STRENGTH = 0.22
+# Overlay de papel: grano sutil sobre el mapa (0..1).
+PAPER_STRENGTH = 0.08
+# Viñeta: oscurecimiento de los bordes del mapa.
+VIGNETTE_STRENGTH = 0.62
+# Variación por tile para romper la repetición (espejo horizontal).
 TILE_STYLE_VARIANTS = 2
 TILE_BRIGHTNESS_JITTER = 0
 
-# Chrome cartográfico: rosa de los vientos (fracción del lado menor del mapa) y
-# marco decorativo de tinta alrededor del mapa. Reemplazables por arte propio
-# (compass.png); poné MAP_FRAME en False para sacar el marco.
+# Chrome cartográfico: rosa de los vientos y marco decorativo del mapa.
 COMPASS_SIZE_FRAC = 0.13
 MAP_FRAME = True
-TEXT_DIM = (150, 150, 150)
-SELECTION = (250, 220, 60)
-PATH_PENDING = (250, 220, 60)    # path nuevo del ejército seleccionado
-PATH_OTHERS = (230, 230, 230)    # paths nuevos de otros ejércitos propios
-PATH_ONGOING = (120, 120, 120)   # órdenes de turnos anteriores en curso
-BUTTON_BG = (60, 110, 60)
-BUTTON_BG_OVER = (80, 140, 80)
-GAMEOVER_BG = (0, 0, 0, 180)
-# Pantalla de fin de partida: panel "pergamino" con los mismos sepias que los
-# menúes (ver INK en menu_screen.py). El resultado se presenta en una caja con
-# borde sobre el fundido oscuro: ilustración/video a la izquierda, resumen a la
-# derecha.
+
+SELECTION = (246, 208, 76)
+PATH_PENDING = (246, 208, 76)    # path nuevo del ejército seleccionado
+PATH_OTHERS = (224, 218, 204)    # paths nuevos de otros ejércitos propios
+PATH_ONGOING = (132, 128, 120)   # órdenes de turnos anteriores en curso
+BUTTON_BG = (118, 82, 34)
+BUTTON_BG_OVER = (152, 108, 44)
+GAMEOVER_BG = (6, 6, 10, 205)
+
+# Constantes heredadas de paneles tipo pergamino (mantenidas por compatibilidad
+# con pantallas que aún las referencian).
 PARCHMENT_BG = (224, 201, 154)
-PARCHMENT_BG_DARK = (205, 180, 132)  # franja inferior para dar volumen al papel
+PARCHMENT_BG_DARK = (205, 180, 132)
 PARCHMENT_BORDER = (120, 92, 52)
 PARCHMENT_INK = (62, 40, 18)
 PARCHMENT_INK_DIM = (108, 82, 50)
-VICTORY_INK = (150, 92, 16)   # título de victoria (bronce/oro, legible en papel)
-DEFEAT_INK = (140, 38, 30)    # título de derrota (rojo oscuro)
-SPAWN_HIGHLIGHT = (250, 220, 60)  # anillos que señalan el ejército inicial
+VICTORY_INK = (150, 92, 16)
+DEFEAT_INK = (140, 38, 30)
+
+SPAWN_HIGHLIGHT = (246, 208, 76)  # anillos que señalan el ejército inicial
 CLASH_FLASH = (255, 200, 90)      # destello exterior del choque de batalla
 CLASH_CORE = (255, 245, 210)      # núcleo del destello
 

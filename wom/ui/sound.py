@@ -43,6 +43,12 @@ SOUND_EVENTS: dict[str, list[str]] = {
     "attack_arquero": ["arqueros1", "arqueros2"],
     "attack_caballero": ["caballeria"],
     "death": ["muerte1", "muerte2", "muerte3"],
+    "ui_click": ["ui_click"],
+    "ui_select": ["ui_select"],
+    "ui_order": ["ui_order"],
+    "turn_horn": ["turn_horn"],
+    "capture": ["capture"],
+    "clash_steel": ["clash_steel"],
 }
 
 # Clase de tropa → evento de ataque (para el efecto del golpe según quién pega).
