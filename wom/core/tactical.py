@@ -47,6 +47,49 @@ from wom.core.worldmap import WorldMap
 # None ⇒ comportamiento automático (buscar al enemigo más cercano).
 OrderKind = str  # "move" | "attack" | "hold"
 
+# --- habilidades de comandante -------------------------------------------
+ABILITY_ORDER: tuple[str, ...] = ("shield_wall", "arrow_volley", "war_cry")
+ABILITY_SPECS: dict[str, dict] = {
+    "shield_wall": {
+        "name": "Muro de Escudos",
+        "key": "Q",
+        "duration": 5.0,
+        "cooldown": 18.0,
+    },
+    "arrow_volley": {
+        "name": "Salva de Flechas",
+        "key": "W",
+        "duration": 4.5,
+        "cooldown": 20.0,
+    },
+    "war_cry": {
+        "name": "Grito de Guerra",
+        "key": "E",
+        "duration": 5.0,
+        "cooldown": 22.0,
+    },
+}
+
+# Rasgos del campo abierto según el terreno dominante del combate:
+# terreno → (kind, cantidad, (radio_min, radio_max)).
+_TERRAIN_FEATURES: dict[str, tuple[str, int, tuple[float, float]]] = {
+    "forest": ("tree_grove", 5, (1.1, 1.5)),
+    "forest-less": ("tree_grove", 3, (1.1, 1.5)),
+    "mountain": ("rock_ridge", 4, (0.95, 1.3)),
+    "mountain-less": ("rock_ridge", 2, (0.95, 1.3)),
+    "marshes": ("bog_pool", 5, (1.2, 1.6)),
+}
+
+
+@dataclass(frozen=True)
+class FieldFeature:
+    """Rasgo u obstáculo del campo táctico (arboleda, risco o ciénaga)."""
+
+    kind: str       # "tree_grove" | "rock_ridge" | "bog_pool"
+    x: float
+    y: float
+    radius: float
+
 
 @dataclass
 class Unit:
@@ -64,6 +107,8 @@ class Unit:
     target_id: int | None = None
     fled: bool = False     # abandonó el campo al quebrarse su bando
     order: tuple | None = None  # ("move", x, y) | ("attack", id) | ("hold",)
+    facing_x: float = 1.0       # orientación horizontal (+1 derecha, -1 izquierda)
+    charge_meter: float = 0.0   # impulso de carga de caballería (0.0..1.0)
 
     @property
     def troops(self) -> int:
@@ -99,6 +144,7 @@ class TacticalBattle:
         field_h: int,
         walls: frozenset[tuple[int, int]] = frozenset(),
         gate_cells: tuple[tuple[int, int], ...] = (),
+        obstacles: tuple[FieldFeature, ...] = (),
         attacker_zone: tuple[float, float, float, float] | None = None,
         defender_zone: tuple[float, float, float, float] | None = None,
         rng: random.Random | None = None,
@@ -117,7 +163,11 @@ class TacticalBattle:
         self.field_h = field_h
         self.walls = walls
         self.gate_cells = gate_cells
+        self.obstacles: tuple[FieldFeature, ...] = tuple(obstacles)
         self.rng = rng or random.Random()
+        # Orientación inicial de cada ficha hacia el bando rival.
+        for u in self.units:
+            u.facing_x = 1.0 if u.owner == attacker_owner else -1.0
         # Zonas de despliegue de cada bando (para reordenar por formación) y la
         # formación activa de cada uno. Por defecto, mitades opuestas del campo.
         self.attacker_zone = attacker_zone or (1.0, field_w * 0.4, 1.0, field_h - 1.0)
@@ -129,6 +179,7 @@ class TacticalBattle:
         self.elapsed = 0.0
         self.over = False
         self.attack_events: list[tuple[int, int]] = []  # (atacante, objetivo) este step
+        self.hit_events: list[tuple[int, int, str]] = []  # (atacante, objetivo, tag)
 
         # Factores de daño por bando (comida/XP, igual que _army_power de
         # battle.py): los setea build_tactical_battle desde los Army reales;
@@ -139,6 +190,23 @@ class TacticalBattle:
             defender_owner: self._side_troops(defender_owner, initial=True),
         }
         self._broken: set[int] = set()
+
+        # Moral visible por bando (0..100) y modulador acumulado (grito/flanco/carga).
+        self.morale: dict[int, float] = {attacker_owner: 100.0, defender_owner: 100.0}
+        self._morale_bonus: dict[int, float] = {attacker_owner: 0.0, defender_owner: 0.0}
+        self._recompute_morale()
+
+        # Habilidades de comandante: tiempo activo restante y cooldown por bando.
+        self.ability_active: dict[int, dict[str, float]] = {
+            attacker_owner: {aid: 0.0 for aid in ABILITY_ORDER},
+            defender_owner: {aid: 0.0 for aid in ABILITY_ORDER},
+        }
+        self.ability_cooldown: dict[int, dict[str, float]] = {
+            attacker_owner: {aid: 0.0 for aid in ABILITY_ORDER},
+            defender_owner: {aid: 0.0 for aid in ABILITY_ORDER},
+        }
+        self.ability_events: list[tuple[int, str]] = []
+        self._pending_ability_events: list[tuple[int, str]] = []
 
     # --- consultas -------------------------------------------------------
     def _side_troops(self, owner: int, *, initial: bool = False) -> int:
@@ -195,12 +263,46 @@ class TacticalBattle:
             else:
                 u.order = None
 
+    # --- habilidades de comandante ---------------------------------------
+    def use_ability(self, owner: int, ability_id: str) -> bool:
+        """Activa una habilidad de comandante si es válida y no está en cooldown."""
+        if self.over or ability_id not in ABILITY_SPECS:
+            return False
+        if owner not in (self.attacker_owner, self.defender_owner):
+            return False
+        if self.ability_cooldown[owner][ability_id] > 0.0:
+            return False
+        spec = ABILITY_SPECS[ability_id]
+        self.ability_active[owner][ability_id] = float(spec["duration"])
+        self.ability_cooldown[owner][ability_id] = float(spec["cooldown"])
+        if ability_id == "war_cry":
+            self._morale_bonus[owner] = self._morale_bonus.get(owner, 0.0) + 12.0
+            self._recompute_morale()
+        ev = (owner, ability_id)
+        self.ability_events.append(ev)
+        self._pending_ability_events.append(ev)
+        return True
+
+    def ability_state(self, owner: int) -> dict[str, tuple[float, float]]:
+        """Devuelve `{ability_id: (activo_restante, cooldown_restante)}`."""
+        active = self.ability_active.get(owner)
+        cooldown = self.ability_cooldown.get(owner)
+        if active is None or cooldown is None:
+            return {aid: (0.0, 0.0) for aid in ABILITY_ORDER}
+        return {aid: (active[aid], cooldown[aid]) for aid in ABILITY_ORDER}
+
+    def _ability_active(self, owner: int, ability_id: str) -> bool:
+        return self.ability_active.get(owner, {}).get(ability_id, 0.0) > 0.0
+
     # --- paso de simulación ----------------------------------------------
     def step(self, dt: float) -> None:
         if self.over:
             return
         self._last_dt = dt
         self.attack_events.clear()
+        self.hit_events.clear()
+        self.ability_events = self._pending_ability_events
+        self._pending_ability_events = []
         self.elapsed += dt
         self._update_break_state()
         for u in self.units:
@@ -208,10 +310,31 @@ class TacticalBattle:
                 continue
             u.cooldown = max(0.0, u.cooldown - dt)
             self._update_unit(u, dt)
+        self._tick_abilities(dt)
+        self._recompute_morale()
         self._check_over()
+
+    def _tick_abilities(self, dt: float) -> None:
+        for owner in (self.attacker_owner, self.defender_owner):
+            for aid in ABILITY_ORDER:
+                self.ability_active[owner][aid] = max(
+                    0.0, self.ability_active[owner][aid] - dt
+                )
+                self.ability_cooldown[owner][aid] = max(
+                    0.0, self.ability_cooldown[owner][aid] - dt
+                )
+
+    def _recompute_morale(self) -> None:
+        for owner in (self.attacker_owner, self.defender_owner):
+            init = max(1, self._troops0[owner])
+            base = 100.0 * (self.side_troops(owner) / init)
+            self.morale[owner] = max(
+                0.0, min(100.0, base + self._morale_bonus.get(owner, 0.0))
+            )
 
     def _update_break_state(self) -> None:
         """Marca bandos quebrados (el defensor en fuerte nunca se quiebra)."""
+        self._recompute_morale()
         umbral = self.tcfg["umbral_quiebre"]
         for owner in (self.attacker_owner, self.defender_owner):
             if owner in self._broken:
@@ -219,7 +342,11 @@ class TacticalBattle:
             if owner == self.defender_owner and self.defender_in_fort:
                 continue  # atrincherado: pelea hasta morir
             init = max(1, self._troops0[owner])
-            if self.side_troops(owner) / init <= umbral:
+            ratio_broke = (
+                self._morale_bonus.get(owner, 0.0) <= 0.0
+                and (self.side_troops(owner) / init) <= umbral
+            )
+            if self.morale[owner] <= umbral * 100.0 or ratio_broke:
                 self._broken.add(owner)
 
     def _update_unit(self, u: Unit, dt: float) -> None:
@@ -229,11 +356,14 @@ class TacticalBattle:
             return
         target = self._resolve_target(u)
         if target is None:
+            if u.order is None or u.order[0] != "move":
+                u.charge_meter = max(0.0, u.charge_meter - dt * 0.25)
             return
         rng_atk = self._attack_range(u)
         dist = math.hypot(target.x - u.x, target.y - u.y)
         if dist <= rng_atk and self._can_hit(u, target):
             self._attack(u, target)
+            u.charge_meter = max(0.0, u.charge_meter - dt * 0.25)
         else:
             self._advance_toward(u, target.x, target.y, dt)
 
@@ -290,7 +420,11 @@ class TacticalBattle:
     def _attack(self, u: Unit, target: Unit) -> None:
         if u.cooldown > 0:
             return
-        u.cooldown = self.tcfg["cooldown_ataque"]
+        base_cd = self.tcfg["cooldown_ataque"]
+        cd = base_cd
+        if u.class_id == "arquero" and self._ability_active(u.owner, "arrow_volley"):
+            cd *= 0.62
+        u.cooldown = cd
         unit = self.classes[u.class_id]
         terrain = (
             self.attacker_terrain if self.is_attacker(u.owner) else self.defender_terrain
@@ -316,9 +450,44 @@ class TacticalBattle:
                 resist *= self.cfg["bonus_defensa_fort"]
             elif self.defender_in_town:
                 resist *= self.cfg["bonus_defensa_town"]
-        damage = dps * self.tcfg["cooldown_ataque"] / resist
+        damage = dps * base_cd / resist
+
+        # Ventaja de altura para arqueros cerca de un risco.
+        if unit.ignora_bonus_fort and self._near_feature(u.x, u.y, "rock_ridge", extra=1.2):
+            damage *= 1.15
+        # Grito de guerra: +20% daño de todas las fichas propias.
+        if self._ability_active(u.owner, "war_cry"):
+            damage *= 1.20
+        # Carga de caballería y flanqueo cuerpo a cuerpo.
+        is_charge = u.class_id == "caballero" and u.charge_meter >= 0.7
+        if is_charge:
+            damage *= 1.45
+            u.charge_meter = 0.0
+        is_flank = (
+            not unit.ignora_bonus_fort
+            and (u.x - target.x) * target.facing_x < -0.35
+        )
+        if is_flank:
+            damage *= 1.25
+        # Cobertura en arboleda para partisanos y arqueros.
+        if target.class_id in ("partisano", "arquero") and self._in_feature(
+            target.x, target.y, "tree_grove"
+        ):
+            damage *= 0.85
+        # Muro de escudos: infantería y partisanos reciben menos daño.
+        if target.class_id in ("soldado", "partisano") and self._ability_active(
+            target.owner, "shield_wall"
+        ):
+            damage *= 0.65
+
         target.hp -= damage
+        tag = "charge" if is_charge else ("flank" if is_flank else "")
+        if is_charge:
+            self._morale_bonus[target.owner] = self._morale_bonus.get(target.owner, 0.0) - 2.0
+        if is_flank:
+            self._morale_bonus[target.owner] = self._morale_bonus.get(target.owner, 0.0) - 1.2
         self.attack_events.append((u.id, target.id))
+        self.hit_events.append((u.id, target.id, tag))
         if target.hp <= 0 and target.target_id == u.id:
             target.target_id = None
 
@@ -329,12 +498,35 @@ class TacticalBattle:
         if not (0.0 <= u.x <= self.field_w):
             u.fled = True
 
+    def _in_feature(self, x: float, y: float, kind: str) -> bool:
+        for feat in self.obstacles:
+            if feat.kind == kind and math.hypot(x - feat.x, y - feat.y) <= feat.radius:
+                return True
+        return False
+
+    def _near_feature(self, x: float, y: float, kind: str, *, extra: float = 0.0) -> bool:
+        for feat in self.obstacles:
+            if feat.kind == kind and math.hypot(x - feat.x, y - feat.y) <= feat.radius + extra:
+                return True
+        return False
+
+    def _terrain_speed_mult(self, u: Unit) -> float:
+        mult = 1.0
+        if u.class_id != "partisano" and self._in_feature(u.x, u.y, "bog_pool"):
+            mult *= 0.60
+        if u.class_id == "caballero" and self._in_feature(u.x, u.y, "tree_grove"):
+            mult *= 0.65
+        return mult
+
     def _advance_toward(
         self, u: Unit, tx: float, ty: float, dt: float, *, avoid_walls: bool = True
     ) -> None:
         if dt is _MOVE_DT_SENTINEL:
             dt = self._last_dt
-        speed = self.classes[u.class_id].velocidad * self.tcfg["escala_velocidad"]
+        terr_mult = self._terrain_speed_mult(u)
+        speed = self.classes[u.class_id].velocidad * self.tcfg["escala_velocidad"] * terr_mult
+        if self._ability_active(u.owner, "war_cry"):
+            speed *= 1.25
         dx, dy = tx - u.x, ty - u.y
         norm = math.hypot(dx, dy) or 1.0
         vx, vy = dx / norm, dy / norm
@@ -348,10 +540,23 @@ class TacticalBattle:
         vx += sx
         vy += sy
         step = speed * dt
-        nx, ny = u.x + vx * step, u.y + vy * step
-        nx, ny = self._slide(u.x, u.y, nx, ny, avoid_walls)
+        ox, oy = u.x, u.y
+        nx, ny = ox + vx * step, oy + vy * step
+        nx, ny = self._slide(ox, oy, nx, ny, avoid_walls)
+        nx, ny = self._slide_obstacles(ox, oy, nx, ny, avoid_walls)
         u.x = min(max(nx, -2.0), self.field_w + 2.0)
         u.y = min(max(ny, 0.0), self.field_h)
+        dx_moved = u.x - ox
+        dy_moved = u.y - oy
+        moved = math.hypot(dx_moved, dy_moved)
+        if abs(dx_moved) > 0.01:
+            target_dir = 1.0 if dx_moved > 0 else -1.0
+            u.facing_x += (target_dir - u.facing_x) * min(1.0, dt * 10.0)
+        if u.class_id == "caballero":
+            if terr_mult >= 1.0 and moved > 0.01:
+                u.charge_meter = min(1.0, u.charge_meter + moved / 3.0)
+            else:
+                u.charge_meter = max(0.0, u.charge_meter - dt * 0.35)
 
     def _separation(self, u: Unit) -> tuple[float, float]:
         radius = self.tcfg["separacion_radio"]
@@ -382,6 +587,61 @@ class TacticalBattle:
         if not self._is_wall(ox, ny):  # desliza en Y
             return ox, ny
         return ox, oy  # trabado
+
+    def _slide_obstacles(
+        self, ox: float, oy: float, nx: float, ny: float, avoid_walls: bool
+    ) -> tuple[float, float]:
+        """Desliza suavemente alrededor de los riscos infranqueables (`rock_ridge`)."""
+        if not avoid_walls or not self.obstacles:
+            return nx, ny
+        step_len = math.hypot(nx - ox, ny - oy)
+        cx, cy = nx, ny
+        for _ in range(2):
+            adjusted = False
+            for feat in self.obstacles:
+                if feat.kind != "rock_ridge":
+                    continue
+                dx, dy = cx - feat.x, cy - feat.y
+                dist = math.hypot(dx, dy)
+                if dist >= feat.radius:
+                    continue
+                adjusted = True
+                if dist < 1e-6:
+                    dx, dy = ox - feat.x, oy - feat.y
+                    dist = math.hypot(dx, dy)
+                    if dist < 1e-6:
+                        dx, dy, dist = 1.0, 0.0, 1.0
+                ux, uy = dx / dist, dy / dist
+                if step_len > 1e-6:
+                    mvx, mvy = (nx - ox) / step_len, (ny - oy) / step_len
+                    t1x, t1y = -uy, ux
+                    t2x, t2y = uy, -ux
+                    dot1 = mvx * t1x + mvy * t1y
+                    dot2 = mvx * t2x + mvy * t2y
+                    if abs(dot1 - dot2) < 1e-4:
+                        mid_y = self.field_h * 0.5
+                        tx, ty = (
+                            (t1x, t1y)
+                            if abs((feat.y + t1y) - mid_y) <= abs((feat.y + t2y) - mid_y)
+                            else (t2x, t2y)
+                        )
+                    elif dot1 > dot2:
+                        tx, ty = t1x, t1y
+                    else:
+                        tx, ty = t2x, t2y
+                    cx = ox + tx * step_len
+                    cy = oy + ty * step_len
+                    dx, dy = cx - feat.x, cy - feat.y
+                    dist = math.hypot(dx, dy) or 1.0
+                    if dist < feat.radius:
+                        cx = feat.x + (dx / dist) * (feat.radius + 1e-3)
+                        cy = feat.y + (dy / dist) * (feat.radius + 1e-3)
+                else:
+                    cx = feat.x + ux * (feat.radius + 1e-3)
+                    cy = feat.y + uy * (feat.radius + 1e-3)
+            if not adjusted:
+                break
+        return cx, cy
 
     def _inside_walls(self, x: float, y: float) -> bool:
         if not self.walls:
@@ -501,10 +761,17 @@ def build_tactical_battle(
     defender_in_fort = world.fort_at(defender.position) is not None
     defender_in_town = world.town_at(defender.position) is not None
 
+    attacker_terrain = world.terrain_at(attacker.position).value
+    defender_terrain = world.terrain_at(defender.position).value
     walls: set[tuple[int, int]] = set()
     gate: list[tuple[int, int]] = []
+    obstacles: tuple[FieldFeature, ...] = ()
     if defender_in_fort:
         walls, gate = _castle_layout(w, h)
+    else:
+        obstacles = _generate_obstacles(
+            w, h, defender_terrain, attacker_terrain, rng
+        )
 
     units: list[Unit] = []
     next_id = 0
@@ -529,14 +796,15 @@ def build_tactical_battle(
         units=units,
         classes=classes,
         battle_config=battle_config,
-        attacker_terrain=world.terrain_at(attacker.position).value,
-        defender_terrain=world.terrain_at(defender.position).value,
+        attacker_terrain=attacker_terrain,
+        defender_terrain=defender_terrain,
         defender_in_fort=defender_in_fort,
         defender_in_town=defender_in_town,
         field_w=w,
         field_h=h,
         walls=frozenset(walls),
         gate_cells=tuple(gate),
+        obstacles=obstacles,
         attacker_zone=attacker_zone,
         defender_zone=defender_zone,
         rng=rng,
@@ -600,6 +868,53 @@ def _deploy(army, classes, tcfg, units, next_id, *, zone) -> int:
             )
             next_id += 1
     return next_id
+
+
+def _generate_obstacles(
+    w: int,
+    h: int,
+    defender_terrain: str,
+    attacker_terrain: str,
+    rng: random.Random,
+) -> tuple[FieldFeature, ...]:
+    """Genera rasgos deterministas en la franja central del campo abierto.
+
+    Usa el terreno del defensor (con fallback al del atacante). Llanura y
+    puentes dejan el campo completamente despejado."""
+    spec = _TERRAIN_FEATURES.get(defender_terrain) or _TERRAIN_FEATURES.get(attacker_terrain)
+    if spec is None:
+        return ()
+    kind, count, (r_min, r_max) = spec
+    x_min, x_max = 0.30 * w, 0.70 * w
+    y_min = min(1.5, h * 0.25)
+    y_max = max(h - 1.5, h * 0.75)
+    placed: list[FieldFeature] = []
+    for _ in range(count):
+        radius = round(rng.uniform(r_min, r_max), 3)
+        best_pos: tuple[float, float] | None = None
+        best_clearance = -math.inf
+        for _attempt in range(20):
+            x = round(rng.uniform(x_min, x_max), 3)
+            y = round(rng.uniform(y_min, y_max), 3)
+            if not placed:
+                best_pos = (x, y)
+                break
+            clearance = min(
+                math.hypot(x - other.x, y - other.y) - (radius + other.radius)
+                for other in placed
+            )
+            if clearance >= 0.0:
+                best_pos = (x, y)
+                break
+            if clearance > best_clearance:
+                best_clearance = clearance
+                best_pos = (x, y)
+        px, py = best_pos if best_pos is not None else (
+            round((x_min + x_max) * 0.5, 3),
+            round((y_min + y_max) * 0.5, 3),
+        )
+        placed.append(FieldFeature(kind=kind, x=px, y=py, radius=radius))
+    return tuple(placed)
 
 
 def _castle_layout(w: int, h: int) -> tuple[set[tuple[int, int]], list[tuple[int, int]]]:

@@ -183,3 +183,54 @@ def test_client_interpolation_is_smooth_and_monotonic(world, classes, cfg):
     assert all(delta > 0 for delta in deltas)  # monotónico hacia el objetivo
     assert max(deltas) < 1.0  # ningún paso brusco (la distancia total es 3.0)
     assert xs[-1] <= 5.0
+
+
+def test_begin_emits_obstacles_and_snapshot_syncs_hits_morale_and_abilities(classes, cfg):
+    """Obstáculos en BattleBegin y eventos/moral/habilidades en BattleSnapshot."""
+    tiles = [[Terrain.FOREST for _ in range(10)] for _ in range(8)]
+    forest_world = WorldMap(10, 8, tiles)
+    a, d = _armies()
+    drv = NetBattleDriver(
+        battle_id=0, attacker=a, defender=d, world=forest_world, classes=classes,
+        battle_config=cfg, mode="always", human_owners=[0, 1], seed=7,
+    )
+    begin = [m for m in drv.drain() if isinstance(m, BattleBegin)][0]
+    assert len(begin.obstacles) == 5
+    assert all(row[0] == "tree_grove" for row in begin.obstacles)
+
+    # Arranca combate, ordena atacar y dispara habilidades vía BattleInput ("ability").
+    drv.apply_input(0, "ready")
+    drv.apply_input(1, "ready")
+    atk_ids = [u.id for u in drv.battle.units if u.owner == 0]
+    def_id = next(u.id for u in drv.battle.units if u.owner == 1)
+    drv.apply_input(0, "command", unit_ids=atk_ids, order_kind="attack", target=def_id)
+    drv.apply_input(0, "ability", ability="war_cry")
+    drv.apply_input(1, "ability", formation="shield_wall")
+
+    snaps: list[BattleSnapshot] = []
+    for _ in range(240):
+        drv.tick(0.05)
+        snaps.extend(m for m in drv.drain() if isinstance(m, BattleSnapshot))
+        if any(s.hits for s in snaps) and any(s.ability_events for s in snaps):
+            break
+
+    assert snaps
+    all_ab_evs = [ev for s in snaps for ev in s.ability_events]
+    assert [0, "war_cry"] in all_ab_evs
+    assert [1, "shield_wall"] in all_ab_evs
+    assert any(s.hits for s in snaps)
+    last_snap = snaps[-1]
+    assert "0" in last_snap.morale and "1" in last_snap.morale
+    assert "war_cry" in last_snap.abilities["0"]
+
+    # Espejo del cliente aplica snapshot: actualiza moral, habilidades y colas.
+    import random as _r
+    client_tactical = build_tactical_battle(a, d, forest_world, classes, cfg, _r.Random(7))
+    cb = ClientBattle(client_tactical, 0, a.id, d.id, [0, 1])
+    for s in snaps:
+        cb.apply_snapshot(s)
+    assert cb.hits
+    assert (0, "war_cry") in cb.ability_events
+    assert (1, "shield_wall") in cb.ability_events
+    assert abs(client_tactical.morale[0] - last_snap.morale["0"]) < 1e-4
+    assert client_tactical.ability_state(0)["war_cry"][1] > 0.0

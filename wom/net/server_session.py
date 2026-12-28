@@ -209,6 +209,17 @@ class ServerSession:
     def send_battle_input(self, message: BattleInput) -> None:
         self.connection.send(message)
 
+    def battle_use_ability(self, battle_id: int, ability_id: str) -> None:
+        """Envía la activación de una habilidad de comandante al servidor."""
+        self.send_battle_input(
+            BattleInput(
+                battle_id=battle_id,
+                kind="ability",
+                formation=ability_id,
+                ability=ability_id,
+            )
+        )
+
     def cancel(self, reason: str = "salida del jugador") -> None:
         if self.state is not ServerState.CLOSED:
             self.connection.send(Bye(reason=reason))

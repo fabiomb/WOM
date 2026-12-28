@@ -103,3 +103,32 @@ def test_la_ia_le_gana_a_un_bando_pasivo():
         battle.step(dt)
         steps += 1
     assert battle.side_troops(1) >= battle.side_troops(0)
+
+
+def test_ia_medio_y_dificil_usan_habilidades_en_combate_y_facil_no():
+    world = _world()
+    classes = load_unit_classes()
+    cfg = load_game_config()["batalla"]
+    for level, expected_use in (("facil", False), ("medio", True), ("dificil", True)):
+        a = Army(id=0, owner=0, position=(2, 2), composition={"soldado": 25, "arquero": 15})
+        d = Army(id=1, owner=1, position=(6, 2), composition={"soldado": 25, "arquero": 15})
+        battle = build_tactical_battle(a, d, world, classes, cfg, random.Random(4))
+        ai = TacticalAI.for_level(1, level)
+        # Antes del contacto (lejos): no debería disparar habilidades aún.
+        ai.update(battle, dt=2.0)
+        assert all(cd == 0.0 for _act, cd in battle.ability_state(1).values())
+
+        # Avanza hasta que entren en combate.
+        triggered: set[str] = set()
+        for _ in range(300):
+            ai.update(battle, 1 / 30)
+            battle.step(1 / 30)
+            for owner, aid in battle.ability_events:
+                if owner == 1:
+                    triggered.add(aid)
+            if battle.finished:
+                break
+        if expected_use:
+            assert triggered, f"nivel {level} debería activar habilidades en combate"
+        else:
+            assert not triggered, "nivel facil no debe usar habilidades"

@@ -127,7 +127,13 @@ class NetBattleDriver:
         self._votes: dict[int, bool] = {}
         self._ready: set[int] = set()
         self._snapshot_clock = SNAPSHOT_INTERVAL  # primer snapshot ya
-        self._arrow_buf: list[list[int]] = []
+        self._arrow_buf: list[list[float]] = []
+        self._hit_buf: list[list] = []
+        self._ability_event_buf: list[list] = []
+        # Buffers locales para que el host consuma eventos sin depender de la
+        # cadencia de snapshots (acotados para no acumular en servidor headless).
+        self._local_hits: list[tuple[int, int, str]] = []
+        self._local_ability_events: list[tuple[int, str]] = []
 
         self.finished = False
         self.auto = False
@@ -171,6 +177,7 @@ class NetBattleDriver:
         order_kind: str = "",
         target=None,
         formation: str = "",
+        ability: str = "",
     ) -> None:
         if self.finished or owner not in self.human_owners:
             return
@@ -185,6 +192,10 @@ class NetBattleDriver:
             ids = [uid for uid in (unit_ids or []) if self._owns_unit(owner, uid)]
             if ids and order_kind:
                 self.battle.command(ids, order_kind, target)
+        elif kind == "ability":
+            aid = ability or formation
+            if self.phase is FIGHTING and aid:
+                self.battle.use_ability(owner, aid)
 
     def mark_absent(self, owner: int) -> None:
         """Un humano del combate se cayó: se auto-resuelve (requisito 6)."""
@@ -210,7 +221,7 @@ class NetBattleDriver:
             for ai in self._ais:
                 ai.update(self.battle, step_dt)
             self.battle.step(step_dt)
-            self._collect_arrows()
+            self._collect_events()
             self._tick_snapshot(dt)
             if self.battle.finished:
                 self._finish_zoom()
@@ -222,6 +233,14 @@ class NetBattleDriver:
             [u.id, round(u.x, 3), round(u.y, 3), round(u.hp, 3), int(u.fled)]
             for u in self.battle.units
         ]
+
+    def consume_local_hits(self) -> list[tuple[int, int, str]]:
+        hits, self._local_hits = self._local_hits, []
+        return hits
+
+    def consume_local_ability_events(self) -> list[tuple[int, str]]:
+        evs, self._local_ability_events = self._local_ability_events, []
+        return evs
 
     # --- internos --------------------------------------------------------
 
@@ -247,16 +266,21 @@ class NetBattleDriver:
         self.countdown = 0.0
 
     def _begin_msg(self) -> BattleBegin:
+        obstacles = [
+            [f.kind, round(f.x, 3), round(f.y, 3), round(f.radius, 3)]
+            for f in self.battle.obstacles
+        ]
         return BattleBegin(
             battle_id=self.battle_id,
             attacker_id=self.attacker_id,
             defender_id=self.defender_id,
             human_owners=list(self.human_owners),
             seed=self.seed,
+            obstacles=obstacles,
         )
 
-    def _collect_arrows(self) -> None:
-        """Junta los disparos de arquero de este step (para el snapshot)."""
+    def _collect_events(self) -> None:
+        """Junta flechas, golpes tácticos y habilidades disparadas en este step."""
         classes = self.battle.classes
         for attacker_id, target_id in self.battle.attack_events:
             atk = self.battle.unit_by_id(attacker_id)
@@ -268,12 +292,33 @@ class NetBattleDriver:
             self._arrow_buf.append(
                 [round(atk.x, 2), round(atk.y, 2), round(tgt.x, 2), round(tgt.y, 2)]
             )
+        for atk_id, tgt_id, tag in self.battle.hit_events:
+            self._hit_buf.append([atk_id, tgt_id, tag])
+            self._local_hits.append((atk_id, tgt_id, tag))
+        if len(self._local_hits) > 200:
+            self._local_hits = self._local_hits[-200:]
+        for owner, aid in self.battle.ability_events:
+            self._ability_event_buf.append([owner, aid])
+            self._local_ability_events.append((owner, aid))
+        if len(self._local_ability_events) > 50:
+            self._local_ability_events = self._local_ability_events[-50:]
 
     def _tick_snapshot(self, dt: float) -> None:
         self._snapshot_clock += dt
         if self._snapshot_clock < SNAPSHOT_INTERVAL:
             return
         self._snapshot_clock = 0.0
+        morale = {
+            str(owner): round(val, 1)
+            for owner, val in self.battle.morale.items()
+        }
+        abilities = {
+            str(owner): {
+                aid: [round(act, 2), round(cd, 2)]
+                for aid, (act, cd) in self.battle.ability_state(owner).items()
+            }
+            for owner in (self.attacker_owner, self.defender_owner)
+        }
         self._out.append(
             BattleSnapshot(
                 battle_id=self.battle_id,
@@ -281,9 +326,15 @@ class NetBattleDriver:
                 countdown=round(self.countdown, 2),
                 units=self.snapshot_units(),
                 arrows=self._arrow_buf,
+                hits=self._hit_buf,
+                morale=morale,
+                abilities=abilities,
+                ability_events=self._ability_event_buf,
             )
         )
         self._arrow_buf = []
+        self._hit_buf = []
+        self._ability_event_buf = []
 
     def _finish_zoom(self) -> None:
         self.result = self.battle.to_battle_result()

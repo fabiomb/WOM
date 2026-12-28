@@ -36,7 +36,7 @@ from wom.core.orders import (
     SplitArmyOrder,
     TransferTroopsOrder,
 )
-from wom.core.tactical import build_tactical_battle
+from wom.core.tactical import FieldFeature, build_tactical_battle
 from wom.core.victory import VictoryResult
 from wom.net.net_battle import NetBattleDriver, decode_result
 from wom.net.orders_codec import decode_orders, encode_orders
@@ -86,6 +86,8 @@ class ClientBattle:
         self.phase = "voting"
         self.countdown = 0.0
         self.arrows: list = []
+        self.hits: list[tuple[int, int, str]] = []
+        self.ability_events: list[tuple[int, str]] = []
         self._target: dict[int, tuple[float, float]] = {}  # uid → posición autoritativa
 
     def apply_snapshot(self, msg) -> None:
@@ -101,7 +103,23 @@ class ClientBattle:
                 if uid not in self._target:
                     u.x, u.y = x, y  # primera posición: sin interpolar (calza con el deploy)
                 self._target[uid] = (x, y)
-        self.arrows = list(msg.arrows)
+            if getattr(msg, "morale", None):
+                for owner_str, val in msg.morale.items():
+                    self.battle.morale[int(owner_str)] = float(val)
+            if getattr(msg, "abilities", None):
+                for owner_str, ab_map in msg.abilities.items():
+                    owner = int(owner_str)
+                    if owner not in self.battle.ability_active:
+                        continue
+                    for aid, pair in ab_map.items():
+                        if aid in self.battle.ability_active[owner]:
+                            self.battle.ability_active[owner][aid] = float(pair[0])
+                            self.battle.ability_cooldown[owner][aid] = float(pair[1])
+        self.arrows.extend(msg.arrows)
+        for h in getattr(msg, "hits", ()):
+            self.hits.append((int(h[0]), int(h[1]), str(h[2])))
+        for ev in getattr(msg, "ability_events", ()):
+            self.ability_events.append((int(ev[0]), str(ev[1])))
 
     def interpolate(self, dt: float) -> None:
         """Acerca cada ficha dibujada a su última posición autoritativa.
@@ -116,8 +134,12 @@ class ClientBattle:
             tgt = self._target.get(u.id)
             if tgt is None:
                 continue
-            u.x += (tgt[0] - u.x) * alpha
-            u.y += (tgt[1] - u.y) * alpha
+            dx = (tgt[0] - u.x) * alpha
+            dy = (tgt[1] - u.y) * alpha
+            u.x += dx
+            u.y += dy
+            if abs(dx) > 1e-3:
+                u.facing_x = 1.0 if dx > 0 else -1.0
 
 
 class Phase(Enum):
@@ -313,6 +335,24 @@ class NetGame:
             return arrows
         return []
 
+    def battle_hits(self) -> list[tuple[int, int, str]]:
+        """Golpes tácticos `(atk_id, tgt_id, tag)` ocurridos desde el último frame."""
+        if self.client_battle is not None:
+            hits, self.client_battle.hits = self.client_battle.hits, []
+            return hits
+        if self.active_battle is not None:
+            return self.active_battle.consume_local_hits()
+        return []
+
+    def battle_ability_events(self) -> list[tuple[int, str]]:
+        """Habilidades disparadas `(owner, ability_id)` desde el último frame."""
+        if self.client_battle is not None:
+            evs, self.client_battle.ability_events = self.client_battle.ability_events, []
+            return evs
+        if self.active_battle is not None:
+            return self.active_battle.consume_local_ability_events()
+        return []
+
     def battle_interpolate(self, dt: float) -> None:
         """Suaviza el movimiento del espejo del cliente entre snapshots. En el
         host (sim vivo a ritmo de frame) es no-op."""
@@ -354,6 +394,9 @@ class NetGame:
     def battle_ready(self) -> None:
         self._battle_input("ready")
 
+    def battle_use_ability(self, ability_id: str) -> None:
+        self._battle_input("ability", ability=ability_id, formation=ability_id)
+
     def _battle_input(self, kind: str, **kw) -> None:
         bid = self._current_battle_id()
         if bid is None:
@@ -363,6 +406,7 @@ class NetGame:
                 self.human_id, kind,
                 unit_ids=kw.get("unit_ids"), order_kind=kw.get("order_kind", ""),
                 target=kw.get("target"), formation=kw.get("formation", ""),
+                ability=kw.get("ability", ""),
             )
         else:
             self.session.send_battle_input(
@@ -370,6 +414,7 @@ class NetGame:
                     battle_id=bid, kind=kind,
                     unit_ids=kw.get("unit_ids") or [], order_kind=kw.get("order_kind", ""),
                     target=kw.get("target"), formation=kw.get("formation", ""),
+                    ability=kw.get("ability", ""),
                 )
             )
 
@@ -586,6 +631,7 @@ class NetGame:
             order_kind=msg.order_kind,
             target=msg.target,
             formation=msg.formation,
+            ability=msg.ability,
         )
 
     def _present_human_owners(self, *owners: int) -> list[int]:
@@ -613,6 +659,11 @@ class NetGame:
             attacker, defender, self.game.world, self.game.classes,
             self.game.config["batalla"], random.Random(msg.seed),
         )
+        if getattr(msg, "obstacles", None):
+            battle.obstacles = tuple(
+                FieldFeature(str(kind), float(x), float(y), float(r))
+                for kind, x, y, r in msg.obstacles
+            )
         self.client_battle = ClientBattle(
             battle, msg.battle_id, msg.attacker_id, msg.defender_id, msg.human_owners
         )

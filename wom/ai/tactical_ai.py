@@ -39,24 +39,28 @@ class TacticalAI:
         interval: float = 0.5,
         prio_range: float = 6.0,
         smart_formation: bool = True,
+        use_abilities: bool = True,
     ):
         self.owner = owner
         self.interval = interval
         self.prio_range = prio_range
-        # facil despliega siempre en línea; medio/dificil eligen formación
-        # según su composición (igual que un jugador que sabe lo que hace).
+        # facil despliega siempre en línea y no dispara habilidades; medio/dificil
+        # eligen formación según su composición y usan habilidades de comandante.
         self.smart_formation = smart_formation
+        self.use_abilities = use_abilities
         self._timer = 0.0
 
     @classmethod
     def for_level(cls, owner: int, level: str | None) -> "TacticalAI":
         """Construye la IA táctica con los parámetros del nivel (ai.json)."""
         cfg = (load_ai_config().get(level) or {}).get("tactico", _DEFAULT)
+        smart = level != "facil"
         return cls(
             owner,
             interval=cfg.get("intervalo", _DEFAULT["intervalo"]),
             prio_range=cfg.get("prio_rango", _DEFAULT["prio_rango"]),
-            smart_formation=level != "facil",
+            smart_formation=smart,
+            use_abilities=smart,
         )
 
     def plan_formation(self, battle: TacticalBattle) -> str:
@@ -89,6 +93,27 @@ class TacticalAI:
             target = self._pick_target(u, enemies, classes)
             if target is not None:
                 battle.command([u.id], "attack", target.id)
+        if self.use_abilities:
+            self._maybe_use_abilities(battle, mine, enemies)
+
+    def _maybe_use_abilities(
+        self, battle: TacticalBattle, mine: list[Unit], enemies: list[Unit]
+    ) -> None:
+        """Dispara habilidades de comandante cuando ya hay contacto de combate."""
+        min_dist = min(math.hypot(e.x - u.x, e.y - u.y) for u in mine for e in enemies)
+        any_damaged = any(u.hp < u.max_hp for u in battle.units)
+        archer_range = battle.tcfg.get("alcance_arquero", 6.0)
+        combat_begun = any_damaged or min_dist <= archer_range + 0.5
+        if not combat_begun:
+            return
+        if min_dist <= 3.5 or battle.morale.get(self.owner, 100.0) < 75.0:
+            battle.use_ability(self.owner, "war_cry")
+        if any(u.class_id == "arquero" for u in mine):
+            battle.use_ability(self.owner, "arrow_volley")
+        if any(u.class_id in ("soldado", "partisano") for u in mine) and (
+            min_dist <= 3.5 or any_damaged
+        ):
+            battle.use_ability(self.owner, "shield_wall")
 
     def _pick_target(self, u: Unit, enemies: list[Unit], classes) -> Unit | None:
         """El más cercano por defecto; si hay enemigos de alta amenaza dentro de

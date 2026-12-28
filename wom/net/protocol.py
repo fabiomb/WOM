@@ -154,26 +154,35 @@ class BattleOffer:
 @dataclass(frozen=True)
 class BattleBegin:
     """autoridad→todos: arranca el zoom. Cada nodo arma su `TacticalBattle`
-    local (determinista desde el estado compartido + `seed`) para renderizar."""
+    local (determinista desde el estado compartido + `seed`) para renderizar.
+    `obstacles` = ``[[kind, x, y, radius], ...]`` (opcional)."""
 
     battle_id: int
     attacker_id: int
     defender_id: int
     human_owners: list
     seed: int
+    obstacles: list = field(default_factory=list)
 
 
 @dataclass(frozen=True)
 class BattleSnapshot:
     """autoridad→todos: estado del combate para renderizar (~30 Hz; el cliente
     además interpola entre snapshots para un movimiento fluido).
-    `units` = ``[[id, x, y, hp, fled(0/1)], ...]``; `arrows` = ``[[fx,fy,tx,ty],...]``."""
+    `units` = ``[[id, x, y, hp, fled(0/1)], ...]``; `arrows` = ``[[fx,fy,tx,ty],...]``;
+    `hits` = ``[[atk_id, tgt_id, tag], ...]``; `morale` = ``{"<owner>": float}``;
+    `abilities` = ``{"<owner>": {"<aid>": [active, cd]}}``;
+    `ability_events` = ``[[owner, ability_id], ...]``."""
 
     battle_id: int
     phase: str        # "prep" | "fighting"
     countdown: float
     units: list
     arrows: list
+    hits: list = field(default_factory=list)
+    morale: dict = field(default_factory=dict)
+    abilities: dict = field(default_factory=dict)
+    ability_events: list = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -202,6 +211,7 @@ class BattleInput:
     - ``"ready"``: el jugador está listo (arranca el combate al estar todos).
     - ``"command"``: orden a un grupo de fichas (`unit_ids`, `order_kind` ∈
       move/attack/hold, `target` = celda [x,y] o id de ficha).
+    - ``"ability"``: dispara una habilidad de comandante (`ability` o `formation`).
     """
 
     battle_id: int
@@ -210,6 +220,7 @@ class BattleInput:
     order_kind: str = ""
     target: list | int | None = None
     formation: str = ""
+    ability: str = ""
 
 
 @dataclass(frozen=True)

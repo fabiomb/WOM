@@ -228,6 +228,7 @@ class MatchRunner:
                     seat, message.kind,
                     unit_ids=message.unit_ids, order_kind=message.order_kind,
                     target=message.target, formation=message.formation,
+                    ability=message.ability,
                 )
         elif isinstance(message, Chat):
             self.chat_log.append((message.name, message.text))

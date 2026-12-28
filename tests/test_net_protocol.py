@@ -72,16 +72,30 @@ MESSAGES = [
     # --- zoom de batalla en red ---
     BattleOffer(battle_id=0, attacker_id=3, defender_id=4, mode="agree", human_owners=[0, 1]),
     BattleBegin(battle_id=0, attacker_id=3, defender_id=4, human_owners=[0, 1], seed=12345),
+    BattleBegin(
+        battle_id=0, attacker_id=3, defender_id=4, human_owners=[0, 1], seed=12345,
+        obstacles=[["tree_grove", 10.5, 5.2, 1.3], ["rock_ridge", 14.0, 7.0, 1.1]],
+    ),
     BattleSnapshot(
         battle_id=0, phase="fighting", countdown=0.0,
         units=[[0, 1.5, 2.0, 10.0, 0], [1, 3.0, 4.0, 0.0, 1]],
         arrows=[[1.0, 2.0, 3.0, 4.0]],
+    ),
+    BattleSnapshot(
+        battle_id=0, phase="fighting", countdown=0.0,
+        units=[[0, 1.5, 2.0, 10.0, 0]],
+        arrows=[],
+        hits=[[0, 1, "charge"], [1, 0, "flank"]],
+        morale={"0": 98.5, "1": 64.0},
+        abilities={"0": {"war_cry": [4.2, 21.2]}},
+        ability_events=[[0, "war_cry"]],
     ),
     BattleEnd(battle_id=0, result={}),
     BattleEnd(battle_id=1, result={"outcome": "ATTACKER_WINS", "attacker_losses": {"soldado": 3}}),
     BattleVote(battle_id=0, zoom=True),
     BattleInput(battle_id=0, kind="command", unit_ids=[1, 2], order_kind="move", target=[3, 4]),
     BattleInput(battle_id=0, kind="formation", formation="linea"),
+    BattleInput(battle_id=0, kind="ability", formation="war_cry", ability="war_cry"),
     BattleInput(battle_id=0, kind="ready"),
 ]
 
