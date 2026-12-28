@@ -45,6 +45,9 @@ class _FakeNet:
     def consume_resolved(self):
         return None
 
+    def battle_present(self) -> bool:
+        return False
+
 
 def _docs_path(name: str) -> str:
     return os.path.abspath(

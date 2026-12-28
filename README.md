@@ -1,92 +1,91 @@
-# WOM
+# WOM — Warriors of Metal
 
-Juego de estrategia militar 2D por turnos: jugá contra la IA o contra otra
-persona por red local, sobre un mapa generado aleatoriamente con fuertes que
-producen tropas, pueblos que dan comida y batallas autoresueltas. Hecho en
+Juego de estrategia militar 2D por turnos con estética **Dark Fantasy** sobre
+**mapa hexagonal**: elegí tu facción, manejá posturas tácticas, explorá bajo
+niebla de guerra, dirigí batallas en tiempo real con habilidades de comandante y
+jugá contra la IA, contra humanos en red o contra un rival LLM. Hecho en
 **Python 3.13 + pygame-ce**.
 
 ![Partida en curso](docs/screenshot_m2.png)
 
-## El juego
+## El juego (v1.0.0)
 
-- **Mapa aleatorio coherente**: cadenas montañosas, bosques en manchas, lagos
-  y ríos con vados. Misma seed = mismo mapa (y misma partida: todo el azar es
-  determinista).
-- **Cuatro clases de unidad** (partisano, soldado, caballero, arquero) con
-  bonus de terreno y piedra-papel-tijera entre clases. Los arqueros ignoran el
-  bonus defensivo al atacar un fuerte.
-- **Economía**: los pueblos producen comida, los fuertes la convierten en
-  tropas que se acumulan en reserva; las tropas salen al mapa solo cuando el
-  jugador crea o reabastece un ejército.
-- **Batallas autoresueltas** al intentar entrar al tile de un enemigo: poder
-  por composición, terreno, comida y experiencia; el perdedor se retira.
-- **Zoom de batalla en tiempo real** (opcional): al chocar, el juego pregunta si
-  dirigís el combate o lo auto-resuelve. Si lo dirigís, elegís una **formación de
-  despliegue** (línea, clásica, compacta o en V) en la cuenta regresiva y das
-  órdenes a tus tropas en vivo (mover, atacar, aguantar) en un mini-RTS, en campo
-  abierto o asaltando un fuerte con su muralla y puerta. También funciona **en
-  multijugador** (LAN y servidor), habilitable por partida: siempre, o solo si
-  todos los jugadores del combate aceptan dirigirlo (si no, se auto-resuelve).
-- **Tropas animadas**: cada clase (partisano, soldado, caballero, arquero) tiene
-  animación de pose, marcha, ataque y caída, con los soldados encarándose entre
-  sí, tanto en el mapa (pose y caminata) como en el zoom de batalla (ciclo
-  completo, con cuerpos que se desvanecen). Las clases sin arte propio usan su
-  sprite estático.
-- **Tres niveles de IA** (fácil / medio / difícil) sobre un mismo motor de
-  scoring de objetivos, balanceados por simulación masiva.
-- **Tres modos de victoria**: conquista total, captura de banderas o límite de
-  turnos.
-- **Multijugador humano vs humano** de 2 a 4 jugadores: por **red local** (LAN /
-  IP directa) o por **Internet** con un **servidor dedicado** (lobby con chat,
-  varias partidas a la vez y reconexión); con chat en partida (ver más abajo).
-- **Jugador LLM**: un modelo de lenguaje (local con Ollama/LM Studio, u online
-  con Gemini, Claude o ChatGPT) puede jugar como rival, conectándose a la
-  partida como un cliente de red más (ver más abajo).
-- **Reorganización de ejércitos**: fusionar dos ejércitos aledaños o dividir
-  uno en dos, con un modal por clase de tropa.
-- **Movimiento animado** en tres fases (marcha → choque → retirada), menú
-  principal y partidas guardadas en JSON (una partida cargada continúa
-  exactamente igual, RNG incluido).
+- **Mapa hexagonal orgánico (`odd-r`)**: cadenas montañosas, bosques densos y
+  ralos, colinas, pantanos costeros, lagos y ríos serpenteantes cruzados por
+  **puentes en 3 ejes**. Misma seed = mismo mapa y misma partida determinista.
+- **Cuatro clases de unidad** (Partisano, Soldado a pie, Caballero, Arquero) con
+  spritesheets animados (pose, marcha, ataque y caída), retratos pintados al
+  óleo, bonus de terreno y piedra-papel-tijera entre clases. Los arqueros
+  ignoran el bonus defensivo de las murallas al asaltar un fuerte.
+- **Cuatro facciones de *Warriors of Metal*** (`data/config/factions.json`):
+  *Guardia de Hierro*, *Horda Carmesí*, *Cazadores del Bosque* e *Hijos del
+  Pantano*, cada una con bonificaciones de combate, economía o visión.
+- **Posturas de ejército (`1–4`)**: *Normal*, *Atrincherar* (+25 % defensa en
+  campo abierto y +2 XP/turno), *Marcha forzada* (+1 velocidad a cambio de
+  comida y XP) y *Emboscada* (oculta en bosque/pantano y +20 % por sorpresa).
+- **Niebla de guerra opcional**: visión por fuertes, pueblos y ejércitos
+  (+1 con Partisanos exploradores, +1 en montañas/colinas y bonus de facción),
+  reflejada tanto en el mapa como en el minimapa hexagonal.
+- **HUD acoplado de mesa de guerra sin solapamiento**: barra superior de estado
+  con escudos heráldicos, consola inferior contextual con retrato/barras de
+  Moral y Suministros, **minimapa hexagonal interactivo**, rutas con marcadores
+  por turno (`T1`, `T2`…) y **predictor de combate** antes de atacar.
+- **Mapa vivo a 60 FPS y atmósfera Dark Fantasy**: destellos de agua, braseros
+  con brillo aditivo, bruma en pantanos, banderas ondeando, polvo al marchar,
+  chispas de acero, *screen shake*, bajas/capturas flotantes y brasas
+  ambientales (desactivables en *Opciones → Video*).
+- **Zoom de batalla en tiempo real (campo abierto y asedio a fuerte)**:
+  despliegue en 4 formaciones (`1–4`), obstáculos reales según el terreno
+  (arboledas, peñascos con ventaja de altura, charcos pantanosos), **carga de
+  caballería**, **flanqueo**, moral visible, flechas parabólicas clavables y
+  **3 habilidades activas de comandante** (`Q` *Muro de Escudos*, `W` *Salva de
+  Flechas*, `E` *Grito de Guerra*). Disponible también **en multijugador**.
+- **Pack de 4 escenarios oficiales + Editor de mapas hexagonal**: escenarios
+  listos en `data/scenarios/` (*El Paso de Hierro*, *El Bosque de Sombras*,
+  *El Asedio de la Ciudadela* y *La Guerra de los Cuatro Clanes*) y editor
+  integrado con puente auto-orientado, pincel de 1/7 hexes y formato `.wom` v2.
+- **IA con 3 niveles y 3 personalidades**: fácil / medio / difícil con
+  carácter *agresivo*, *estratega* o *moderado*, validada por simulación masiva.
+- **Multijugador de 2 a 4 jugadores**: por **red local** (LAN) o **Internet**
+  con **servidor dedicado** (lobby, chat global, varias partidas simultáneas,
+  reemplazo por IA ante caída y reconexión).
+- **Jugador LLM**: un modelo de lenguaje (Ollama, LM Studio, Gemini, Claude o
+  ChatGPT) puede jugar como rival conectado por red, con consola en vivo (`F2`).
 
-| Menú | Nueva partida |
+| Menú principal | Nueva partida |
 | --- | --- |
 | ![Menú principal](docs/screenshot_menu_main.png) | ![Nueva partida](docs/screenshot_menu_new.png) |
 
-| Mapa general | Zoom de batalla en tiempo real |
+| Mapa hexagonal y HUD acoplado | Zoom de batalla en tiempo real |
 | --- | --- |
-| ![Partida sobre el mapa generado](docs/screenshot_m2.png) | ![Dirigir la batalla en tiempo real](docs/screenshot_batalla.png) |
+| ![Partida sobre el mapa hexagonal](docs/screenshot_m2.png) | ![Dirigir la batalla en tiempo real](docs/screenshot_batalla.png) |
+
+| Ayuda rápida (F1) | Pantalla de victoria |
+| --- | --- |
+| ![Ayuda rápida F1](docs/screenshot_ayuda_f1.png) | ![Victoria](docs/screenshot_gameover_victoria.png) |
 
 ## Multijugador (red local)
 
 Desde **Multijugador** en el menú: un jugador **crea** la partida (elige modo de
-victoria, tamaño de mapa, turnos máximos, tiempo por turno, **zoom de batalla**
-—off / acordado / siempre— y puerto) y el otro se **conecta** por IP. Ambos
-quedan en una sala de espera hasta marcar «Listo».
+victoria, tamaño de mapa, niebla de guerra, turnos máximos, tiempo por turno,
+**zoom de batalla** —off / acordado / siempre— y puerto) y los demás se
+**conectan** por IP. Todos esperan en la sala hasta marcar «Listo».
 
 | Crear partida | Partida en red con chat |
 | --- | --- |
 | ![Crear partida en red](docs/screenshot_multiplayer_lobby.png) | ![Partida multijugador](docs/screenshot_multiplayer.png) |
 
-Bajo el capó es **lockstep determinista**: ambos clientes ejecutan el mismo
-turno sobre las mismas órdenes y seed, así que solo viajan las órdenes por la
-red (el host es la autoridad y resincroniza ante cualquier divergencia). El
-panel lateral muestra el chat, el estado de la conexión y el reloj de turno
-(opcional). Si un jugador sale al menú, el rival es avisado al instante.
+Bajo el capó usa **lockstep determinista**: todos los clientes ejecutan el mismo
+turno sobre el mismo paquete de órdenes y seed (el host es la autoridad, valida
+propiedad y resincroniza ante cualquier divergencia). La consola inferior
+integra el chat, estado de conexión y reloj de turno sin tapar el mapa.
 
 ## Multijugador por Internet (servidor dedicado)
 
-Además del juego LAN, WOM trae un **servidor dedicado** para jugar por Internet:
-un proceso stand-alone (carpeta `server/`, **solo stdlib** — sin pygame ni
-assets) que se instala en un host abierto y aloja un **lobby con chat** y
-**varias partidas a la vez**, actuando como **autoridad** de cada una (resuelve
-los turnos y las batallas igual que el host en LAN, pero **sin ser jugador**).
-
-Desde el cliente, en **Multijugador → Jugar por Internet**: se administra una
-**lista de servidores** (guardada en `settings.json`), se entra a uno y se ve el
-lobby con los jugadores conectados, el **chat global** y el **catálogo de
-partidas**. Desde ahí se **crea** o se **une** a una partida; con todos «Listo»
-arranca igual que en LAN. Si te caés, podés **reconectarte** a la partida en
-curso (la IA cubre tu lugar mientras tanto), y al terminar volvés al lobby.
+Además del modo LAN, WOM incluye un **servidor dedicado** stand-alone (carpeta
+`server/`, **solo stdlib** — sin pygame ni assets) que aloja un **lobby con
+chat** y **múltiples partidas simultáneas**, actuando como autoridad sin ser
+jugador.
 
 ```bash
 python tools/pack_server.py                       # arma el paquete mínimo (dist/wom-server)
@@ -94,50 +93,34 @@ python -m server --config server.toml --check     # valida la instalación
 python -m server --config server.toml             # corre el servidor
 ```
 
-Reusa el mismo lockstep determinista del modo LAN, con topes anti-DDOS
-(conexiones por IP, rate-limit de mensajes, timeout de handshake) y entrada libre
-o con contraseña. Diseño en [`docs/server.md`](docs/server.md); instalación,
-servicio systemd y apertura de puerto/firewall en
-[`docs/server_deploy.md`](docs/server_deploy.md).
+Diseño en [`docs/server.md`](docs/server.md); despliegue con `systemd` y
+firewall en [`docs/server_deploy.md`](docs/server_deploy.md).
 
 ## Jugador LLM (modelo de lenguaje como rival)
 
-Un **LLM puede ocupar el lugar de un jugador**: observa el tablero, planifica,
-crea y mueve ejércitos, reorganiza y pasa el turno. Se conecta a una partida
-**como un cliente de red más** (no es un servidor MCP), así que aprovecha todo el
-lockstep determinista del modo multijugador — el LLM solo decide las órdenes; la
-simulación la siguen corriendo igual ambos lados.
+Un **LLM puede jugar como rival** — tanto desde el menú (*Multijugador → Jugar
+contra AI LLM*, con consola en vivo en `F2`) como conectándose por CLI a una
+partida LAN hospedada:
 
-Sirve para **probar qué modelo juega mejor** un juego de estrategia: corre con
-modelos **locales** (Ollama, LM Studio) u **online** (Gemini, Claude, ChatGPT)
-detrás de una única interfaz, sin SDKs externos.
+```powershell
+# Local con Ollama (sin API key)
+.venv\Scripts\python tools\llm_client.py --provider ollama --model gemma3 --name Gemma
 
-1. Hospedá una partida desde **Multijugador → Crear** y hacé clic en
-   «Esperar conexiones» (conviene poner **tiempo por turno en infinito**: el LLM
-   tarda unos segundos por turno).
-2. Conectá el LLM como cliente (jugador 2):
+# Online (la API key se toma de la variable de entorno)
+$env:ANTHROPIC_API_KEY = "sk-ant-..."
+.venv\Scripts\python tools\llm_client.py --provider anthropic --model claude-opus-4-8 `
+    --name Claude --thinking --effort high
+```
 
-   ```powershell
-   # Local con Ollama (sin API key)
-   .venv\Scripts\python tools\llm_client.py --provider ollama --model gemma3 --name Gemma
-
-   # Online (la API key se toma de la variable de entorno)
-   $env:ANTHROPIC_API_KEY = "sk-ant-..."
-   .venv\Scripts\python tools\llm_client.py --provider anthropic --model claude-opus-4-8 `
-       --name Claude --thinking --effort high
-   ```
-
-El LLM recibe el tablero como un mapa ASCII + listas de unidades y responde con
-acciones de alto nivel (mover, crear, fusionar, dividir…); el módulo calcula las
-rutas con el pathfinding del core y descarta cualquier orden inválida. Diseño
-completo en [`docs/llm.md`](docs/llm.md).
+Soporta **Ollama, LM Studio, OpenAI, Gemini y Anthropic** sin SDKs externos.
+Diseño completo en [`docs/llm.md`](docs/llm.md).
 
 ## Cómo jugar
 
 **Linux / macOS**
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt   # pygame-ce, pytest
+.venv/bin/pip install -r requirements.txt
 .venv/bin/python main.py
 ```
 
@@ -148,24 +131,22 @@ python -m venv .venv
 .venv\Scripts\python main.py
 ```
 
-Click en un ejército propio para seleccionarlo y click(s) en el mapa para
-trazar su camino; click en un fuerte propio para crear ejércitos desde la
-reserva; `Shift+click` en otro ejército propio aledaño para fusionarlos (o
-transferir tropas por clase); `D` divide el ejército seleccionado en dos. La
-rueda del mouse hace zoom y el botón del medio arrastra el mapa. `Enter`
-termina el turno, `G` guarda la partida, `M` abre el reproductor de música,
-`T` abre el chat (en red), `ESC` vuelve al menú.
-
-La banda de sonido suena desde `data/music` (un tema al azar al arrancar);
-en **Opciones** se configura on/off, volumen, carpeta y orden
-aleatorio/secuencial — todo queda guardado en `settings.json`.
+### Controles rápidos
+- **Clic izquierdo**: seleccionar ejército o fuerte / trazar ruta de marcha.
+- **Doble clic** en destino (o clic en el ejército): confirmar ruta y soltar foco.
+- **Clic derecho**: borrar ruta / deseleccionar.
+- **`1`–`4`** (con ejército seleccionado): cambiar postura (*Normal / Atrincherar / Marcha forzada / Emboscada*).
+- **`D`** / **`Shift+clic`**: dividir ejército o transferir/fusionar tropas con uno adyacente.
+- **Rueda / botón del medio / clic en minimapa**: zoom y paneo táctico.
+- **En batalla táctica**: `1`–`4` formación, `Espacio` comenzar, arrastrar para seleccionar grupo, clic derecho mover/atacar, `H` aguantar, `A` todas, **`Q` / `W` / `E`** habilidades de comandante.
+- **`Enter`**: fin del turno · **`G`**: guardar · **`F1`**: ayuda rápida · **`F2`**: consola LLM · **`M`**: música · **`T`**: chat en red · **`ESC`**: menú.
 
 ### Modo headless (sin ventana)
 
 ```bash
-# Linux
-.venv/bin/python main.py --headless --seed 42      # IA vs IA por consola
-.venv/bin/python main.py --headless --debug-ai     # con log de decisiones de la IA
+# Linux / macOS
+.venv/bin/python main.py --headless --seed 42
+.venv/bin/python main.py --headless --debug-ai
 
 # Windows
 .venv\Scripts\python main.py --headless --seed 42
@@ -174,99 +155,63 @@ aleatorio/secuencial — todo queda guardado en `settings.json`.
 
 ## Documentación
 
-- [`idea.md`](idea.md) — la idea original del juego.
-- [`docs/especificaciones.md`](docs/especificaciones.md) — especificación
-  técnica completa: modelo de dominio, fases del turno, fórmula de batalla,
-  IA, persistencia y roadmap.
-- [`docs/multiplayer.md`](docs/multiplayer.md) — diseño del modo multijugador
-  (lockstep determinista, protocolo de red, sincronización).
-- [`docs/server.md`](docs/server.md) — diseño del servidor online dedicado
-  (lobby, partidas autoritativas, anti-DDOS, concurrencia).
-- [`docs/server_deploy.md`](docs/server_deploy.md) — manual de despliegue del
-  servidor (systemd, apertura de puerto y firewall en Linux).
-- [`docs/llm.md`](docs/llm.md) — diseño del jugador LLM (observación, gramática
-  de acciones, backends y cómo correrlo).
-- [`CLAUDE.md`](CLAUDE.md) — guía de arquitectura para desarrollo (capas,
-  invariantes, comandos).
+- [`docs/como_jugar.md`](docs/como_jugar.md) — guía completa para jugadores.
+- [`docs/overhaul_v1.md`](docs/overhaul_v1.md) — resumen técnico del overhaul *Warriors of Metal* (Fases 1–6).
+- [`docs/especificaciones.md`](docs/especificaciones.md) — especificación técnica y arquitectura del motor.
+- [`docs/escenarios.md`](docs/escenarios.md) — formato `.wom` v2, editor hexagonal y escenarios oficiales.
+- [`docs/multiplayer.md`](docs/multiplayer.md) — diseño del multijugador (lockstep determinista y zoom en red).
+- [`docs/server.md`](docs/server.md) y [`docs/server_deploy.md`](docs/server_deploy.md) — servidor dedicado y despliegue.
+- [`docs/llm.md`](docs/llm.md) — jugador LLM y backends.
+- [`idea.md`](idea.md) — el documento original de la idea.
 
 ## Arquitectura
 
-Separación estricta en capas — `wom/core/` no importa pygame (hay un test que
-lo verifica):
+Separación estricta en capas — `wom/core/`, `wom/net/`, `wom/llm/`,
+`wom/persistence/` y `server/` nunca importan `pygame` (verificado por tests):
 
 ```
-wom/core/         lógica pura: mapa, ejércitos, turnos, batallas, victoria
-wom/ai/           jugadores IA (emiten las mismas Orders que un humano)
-wom/ui/           pygame: render, input, menú, animaciones
+wom/core/         lógica pura: hexgrid, mapa, ejércitos, turnos, batallas, visión, táctico
+wom/ai/           jugadores IA estratégicos y tácticos
+wom/ui/           pygame-ce: render hex, HUD acoplado, minimapa, VFX, atmósfera, editor, batalla
 wom/net/          multijugador: lockstep determinista, lobby y servidor (sin pygame)
-wom/llm/          jugador LLM: observación, acciones y backends (tampoco importa pygame)
-wom/persistence/  savegames JSON en saves/
+wom/llm/          jugador LLM: observación, acciones, backends y runner embebido
+wom/persistence/  savegames JSON (v2), escenarios .wom (v2) y settings.json
 server/           servidor online dedicado stand-alone (stdlib, sin pygame)
-data/config/      todo el balance en JSON (clases, batalla, IA)
-data/assets/      sprites PNG
+data/config/      balance en JSON (classes, game, ai, factions)
+data/assets/      terrenos Dark Fantasy, edificios, spritesheets, retratos y SFX
+data/fonts/       tipografías abiertas (Cinzel y Alegreya Sans)
+data/scenarios/   pack de 4 escenarios oficiales (.wom v2)
 ```
-
-## Assets
-
-Los sprites viven en [`data/assets/`](data/assets/): tiles de terreno de
-64×64 px, unidades de 48×48 px e íconos de 32×32 px (las banderas son
-`flag_red`/`flag_blue` según el jugador y `flag` gris para sitios neutrales).
-El arte se reemplaza por archivos del mismo nombre y tamaño; los placeholders
-originales se conservan con prefijo `_` y se regeneran con
-`tools/gen_placeholders.py`.
-
-Las **animaciones de tropa** viven en una subcarpeta por clase
-(`data/assets/<clase>/`) con la pose (`<clase>.png`), la caminata
-(`<clase>-caminando-1/2`), el ataque (`<clase>-atacando-1/2/3`) y la caída
-(`<clase>-muerto-1/2`); el sprite mira a la derecha (el juego lo espeja según el
-bando). Agregar una clase a la animación es sumar su carpeta y una entrada en
-`UNIT_ANIMATIONS` (`wom/ui/assets.py`); sin carpeta, la clase usa su sprite
-estático.
 
 ## Tests y herramientas
 
-**Linux**
-```bash
-.venv/bin/python -m pytest tests -v                            # suite completa
-PYTHONPATH=. .venv/bin/python tools/simulate.py --games 30       # balance IA vs IA
-PYTHONPATH=. .venv/bin/python tools/screenshot_m2.py             # captura headless del juego
-PYTHONPATH=. .venv/bin/python tools/screenshot_battle.py         # captura del zoom de batalla
-PYTHONPATH=. .venv/bin/python tools/screenshot_multiplayer.py    # capturas del modo en red
-```
-
-**Windows**
 ```powershell
-.venv\Scripts\python -m pytest tests -v
-$env:PYTHONPATH='D:\dev\WOM'; .venv\Scripts\python tools\simulate.py --games 30
+.venv\Scripts\python -m pytest tests -v                          # suite completa (654 tests)
+$env:PYTHONPATH='D:\dev\WOM'; .venv\Scripts\python tools\simulate.py --games 60
+$env:PYTHONPATH='D:\dev\WOM'; .venv\Scripts\python tools\build_assets.py
+$env:PYTHONPATH='D:\dev\WOM'; .venv\Scripts\python tools\gen_sfx.py
+$env:PYTHONPATH='D:\dev\WOM'; .venv\Scripts\python tools\build_scenarios.py
 $env:PYTHONPATH='D:\dev\WOM'; .venv\Scripts\python tools\screenshot_m2.py
 $env:PYTHONPATH='D:\dev\WOM'; .venv\Scripts\python tools\screenshot_battle.py
 $env:PYTHONPATH='D:\dev\WOM'; .venv\Scripts\python tools\screenshot_multiplayer.py
 ```
 
-Los scripts de `tools/` necesitan la raíz del proyecto en `PYTHONPATH`.
-
 ## Build distribuible
 
 ```bash
 pip install pyinstaller
-pyinstaller wom.spec    # genera dist/wom/ (ejecutable + data/ adentro)
+pyinstaller wom.spec    # genera dist/wom/ (ejecutable + data/ + ffmpeg)
 ```
 
 El bundle es portable: `saves/` y `settings.json` se crean junto al
-ejecutable. PyInstaller no cruza plataformas: el build de Linux se hace en
-Linux — lo resuelve el workflow de GitHub Actions
-([`build.yml`](.github/workflows/build.yml)). Para publicar una versión
-alcanza con taguear:
+ejecutable. El workflow de GitHub Actions ([`build.yml`](.github/workflows/build.yml))
+corre los tests, compila en Windows, Linux y macOS (arm64) y publica el release
+automáticamente al pushear un tag `v*`:
 
 ```bash
-git tag -a v0.4.1 -m "Versión 0.4.1"
-git push origin v0.4.1
+git tag -a v1.0.0 -m "WOM v1.0.0 — Warriors of Metal"
+git push origin v1.0.0
 ```
-
-El workflow corre los tests, compila en Windows, Linux y macOS (arm64), y
-**publica el release automáticamente** con `wom-vX.Y.Z-windows.zip`,
-`wom-vX.Y.Z-linux.tar.gz` y `wom-vX.Y.Z-macos-arm64.tar.gz` adjuntos (tar.gz
-para conservar el permiso de ejecución del binario) y changelog generado.
 
 ## Autor
 
