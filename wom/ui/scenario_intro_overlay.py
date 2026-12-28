@@ -40,7 +40,14 @@ class ScenarioIntroOverlay:
         self.image: pygame.Surface | None = None
         if image_bytes:
             try:
-                self.image = pygame.image.load(io.BytesIO(image_bytes))
+                loaded = pygame.image.load(io.BytesIO(image_bytes))
+                if pygame.display.get_surface() is not None:
+                    loaded = loaded.convert_alpha()
+                elif loaded.get_bitsize() < 24:
+                    conv = pygame.Surface(loaded.get_size(), pygame.SRCALPHA)
+                    conv.blit(loaded, (0, 0))
+                    loaded = conv
+                self.image = loaded
             except (pygame.error, OSError):
                 self.image = None
         self.title_font = fonts.display(40, bold=True)

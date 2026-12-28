@@ -203,7 +203,7 @@ class Game:
 
         Lo usan los escenarios y los mapas del editor: el mundo, los sitios y
         las tropas vienen dados (no se generan al azar). Cada `army_specs` es
-        un dict con `owner`, `position` y `composition` (y `xp`/`food`
+        un dict con `owner`, `position` y `composition` (y `xp`/`food`/`stance`
         opcionales); a cada ejército se le asigna un id fresco. El RNG arranca
         sembrado (seed aleatoria si no se da una) como cualquier partida nueva.
         """
@@ -233,6 +233,9 @@ class Game:
                 army.xp = spec["xp"]
             if "food" in spec:
                 army.food = spec["food"]
+            stance = spec.get("stance")
+            if stance in STANCES:
+                army.stance = stance
         if game.fog_of_war:
             game.update_vision()
         return game

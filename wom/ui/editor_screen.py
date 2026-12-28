@@ -528,6 +528,7 @@ class EditorScreen:
                     "owner": a.owner,
                     "position": list(a.position),
                     "composition": dict(a.composition),
+                    **({"stance": a.stance} if a.stance != "normal" else {}),
                 }
                 for a in self.game.armies
             ],
