@@ -10,18 +10,19 @@ from __future__ import annotations
 
 import pygame
 
-from wom.ui import scale, theme
+from wom.ui import chrome, fonts, scale, theme
 from wom.ui.music import MusicPlayer
 
-BOX_SIZE = (480, 240)
+BOX_SIZE = (500, 256)
 
 
 class MusicOverlay:
     def __init__(self, player: MusicPlayer):
         self.player = player
         self.visible = False
-        self.font = pygame.font.SysFont(None, 28)
-        self.small_font = pygame.font.SysFont(None, 20)
+        self.title_font = fonts.display(20, bold=True)
+        self.font = fonts.ui(19, bold=True)
+        self.small_font = fonts.ui(16, bold=False)
         self._buttons: dict[str, pygame.Rect] = {}
 
     # --- input ---------------------------------------------------------------
@@ -80,12 +81,21 @@ class MusicOverlay:
 
         box = pygame.Rect(0, 0, *BOX_SIZE)
         box.center = surface.get_rect().center
-        pygame.draw.rect(surface, theme.SIDEBAR_BG, box, border_radius=8)
-        pygame.draw.rect(surface, theme.SELECTION, box, 2, border_radius=8)
+        chrome.draw_panel(
+            surface, box,
+            bg=(16, 17, 22, 244),
+            border=theme.BORDER_IRON,
+            accent=theme.BORDER_BRONZE,
+            radius=10,
+            rivets=True,
+        )
         self._buttons.clear()
 
-        title = self.font.render("Reproductor de música", True, theme.TEXT)
-        surface.blit(title, title.get_rect(midtop=(box.centerx, box.y + 14)))
+        chrome.draw_text_shadow(
+            surface, "REPRODUCTOR DE MÚSICA", self.title_font,
+            (box.centerx, box.y + 28), theme.GOLD_BRIGHT, center=True,
+        )
+        chrome.draw_divider(surface, box.x + 28, box.right - 28, box.y + 48)
 
         player = self.player
         if player.current is not None:
@@ -101,10 +111,12 @@ class MusicOverlay:
         else:
             track = "(no hay archivos en la carpeta)"
             info = str(player.folder_path())
-        name = self.font.render(_shorten(track, 34), True, theme.SELECTION)
+        chrome.draw_text_shadow(
+            surface, _shorten(track, 34), self.font,
+            (box.centerx, box.y + 72), theme.TEXT, center=True,
+        )
         detail = self.small_font.render(_shorten(info, 52), True, theme.TEXT_DIM)
-        surface.blit(name, name.get_rect(midtop=(box.centerx, box.y + 52)))
-        surface.blit(detail, detail.get_rect(midtop=(box.centerx, box.y + 82)))
+        surface.blit(detail, detail.get_rect(midtop=(box.centerx, box.y + 88)))
 
         playing = player.playing and not player.paused
         controls = (
@@ -113,41 +125,51 @@ class MusicOverlay:
             ("stop", "[ ]"),
             ("next", ">>|"),
         )
-        button_w, gap = 70, 14
+        button_w, gap = 74, 14
         x = box.centerx - (len(controls) * button_w + (len(controls) - 1) * gap) // 2
         for bid, label in controls:
-            rect = pygame.Rect(x, box.y + 112, button_w, 40)
-            self._draw_button(surface, bid, label, rect)
+            rect = pygame.Rect(x, box.y + 118, button_w, 40)
+            self._draw_button(surface, bid, label, rect, primary=(bid == "play"))
             x = rect.right + gap
 
         volume = round(player.settings.music_volume * 100)
-        vol_label = self.small_font.render(f"Volumen {volume}%", True, theme.TEXT)
-        vol_rect = vol_label.get_rect(center=(box.centerx, box.y + 184))
+        vol_label = self.font.render(f"Volumen {volume}%", True, theme.TEXT)
+        vol_rect = vol_label.get_rect(center=(box.centerx, box.y + 190))
         surface.blit(vol_label, vol_rect)
         self._draw_button(
-            surface, "vol_down", "-", pygame.Rect(vol_rect.left - 50, box.y + 168, 34, 32)
+            surface, "vol_down", "-", pygame.Rect(vol_rect.left - 50, box.y + 174, 34, 32)
         )
         self._draw_button(
-            surface, "vol_up", "+", pygame.Rect(vol_rect.right + 16, box.y + 168, 34, 32)
+            surface, "vol_up", "+", pygame.Rect(vol_rect.right + 16, box.y + 174, 34, 32)
         )
 
         hint = self.small_font.render(
             "M / ESC cierra · espacio pausa · flechas cambian tema", True, theme.TEXT_DIM
         )
-        surface.blit(hint, hint.get_rect(midbottom=(box.centerx, box.bottom - 10)))
-        self._buttons["close"] = pygame.Rect(box.right - 30, box.y + 8, 22, 22)
-        close = self.font.render("x", True, theme.TEXT_DIM)
+        surface.blit(hint, hint.get_rect(midbottom=(box.centerx, box.bottom - 14)))
+        self._buttons["close"] = pygame.Rect(box.right - 34, box.y + 12, 24, 24)
+        close_color = (
+            theme.GOLD_BRIGHT
+            if self._buttons["close"].collidepoint(scale.mouse_pos())
+            else theme.TEXT_DIM
+        )
+        close = self.font.render("x", True, close_color)
         surface.blit(close, close.get_rect(center=self._buttons["close"].center))
 
     def _draw_button(
-        self, surface: pygame.Surface, bid: str, label: str, rect: pygame.Rect
+        self,
+        surface: pygame.Surface,
+        bid: str,
+        label: str,
+        rect: pygame.Rect,
+        *,
+        primary: bool = False,
     ) -> None:
-        over = rect.collidepoint(scale.mouse_pos())
-        pygame.draw.rect(
-            surface, (70, 78, 86) if over else (50, 56, 62), rect, border_radius=6
+        chrome.draw_button(
+            surface, rect, label, self.font,
+            hovered=rect.collidepoint(scale.mouse_pos()),
+            primary=primary,
         )
-        text = self.font.render(label, True, theme.TEXT)
-        surface.blit(text, text.get_rect(center=rect.center))
         self._buttons[bid] = rect
 
 

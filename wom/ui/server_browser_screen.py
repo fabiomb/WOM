@@ -41,7 +41,7 @@ from wom.persistence.settings import (
     save_settings,
     update_server,
 )
-from wom.ui import scale, theme
+from wom.ui import chrome, fonts, scale, theme
 from wom.ui.assets import ASSETS_DIR
 from wom.ui.menu_screen import INK, INK_DIM, INK_HOVER
 from wom.ui.multiplayer_screen import (
@@ -64,9 +64,10 @@ class ServerBrowserScreen:
         self.wants_menu = False
         self._settings_path = settings_path
 
-        self.title_font = pygame.font.SysFont(None, 48)
-        self.font = pygame.font.SysFont(None, 30)
-        self.small_font = pygame.font.SysFont(None, 22)
+        self.title_font = fonts.display(32, bold=True)
+        self.font = fonts.display(19, bold=True)
+        self.field_font = fonts.ui(19, bold=False)
+        self.small_font = fonts.ui(17, bold=False)
         self._buttons: dict[str, pygame.Rect] = {}
         self._fields: dict[str, pygame.Rect] = {}
         self._rows: dict[int, pygame.Rect] = {}
@@ -416,7 +417,7 @@ class ServerBrowserScreen:
         window = surface.get_rect()
         area = self._paint_background(surface, window)
         title = self.title_font.render(
-            "Jugar por Internet", True, INK if self._on_scroll else theme.TEXT
+            "Jugar por Internet", True, INK if self._on_scroll else theme.GOLD_BRIGHT
         )
         surface.blit(title, title.get_rect(midtop=(area.centerx, area.y)))
         content = pygame.Rect(area.x, area.y + 50, area.width, area.height - 50)
@@ -462,8 +463,8 @@ class ServerBrowserScreen:
             label = self.small_font.render(self.status, True, (255, 235, 230))
             box = label.get_rect(midbottom=(area.centerx, area.bottom))
             box.inflate_ip(36, 14)
-            pygame.draw.rect(surface, (150, 50, 45), box, border_radius=8)
-            pygame.draw.rect(surface, (210, 90, 80), box, width=2, border_radius=8)
+            pygame.draw.rect(surface, (112, 30, 26), box, border_radius=8)
+            pygame.draw.rect(surface, theme.CRIMSON_BRIGHT, box, width=2, border_radius=8)
             surface.blit(label, label.get_rect(center=box.center))
         else:
             color = INK_DIM if self._on_scroll else theme.TEXT_DIM
@@ -629,8 +630,8 @@ class ServerBrowserScreen:
             pygame.draw.rect(surface, INK, box, width=2, border_radius=6)
             line_color, dim_color = INK, INK_DIM
         else:
-            pygame.draw.rect(surface, (24, 28, 34), box, border_radius=6)
-            pygame.draw.rect(surface, (90, 96, 104), box, width=2, border_radius=6)
+            pygame.draw.rect(surface, theme.PANEL_BG_SOLID, box, border_radius=6)
+            pygame.draw.rect(surface, theme.BORDER_IRON, box, width=2, border_radius=6)
             line_color, dim_color = theme.TEXT, theme.TEXT_DIM
         lines = self._chat_lines(log, box.width - 16)
         if not lines:
@@ -676,12 +677,17 @@ class ServerBrowserScreen:
             text_color = INK
         else:
             pygame.draw.rect(
-                surface, (60, 66, 74) if selected else (40, 44, 50), rect, border_radius=6
+                surface, (48, 42, 34) if selected else (26, 28, 34), rect, border_radius=6
             )
-            text_color = theme.TEXT
+            pygame.draw.rect(
+                surface, theme.GOLD_BRIGHT if selected else theme.BORDER_IRON,
+                rect, width=1, border_radius=6,
+            )
+            text_color = theme.GOLD_BRIGHT if selected else theme.TEXT
+        rendered = self.small_font.render(label, True, text_color)
         surface.blit(
-            self.small_font.render(label, True, text_color),
-            (rect.x + 10, rect.y + (height - 22) // 2),
+            rendered,
+            (rect.x + 10, rect.y + (height - rendered.get_height()) // 2),
         )
         store[key] = rect
         return rect.bottom + 6
@@ -713,19 +719,13 @@ class ServerBrowserScreen:
                 highlight.fill((90, 55, 20, 45))
                 surface.blit(highlight, rect.topleft)
             text = font.render(label, True, INK_HOVER if over else INK)
+            surface.blit(text, text.get_rect(center=rect.center))
         else:
-            if bordered:
-                color = theme.BUTTON_BG_OVER if over else theme.BUTTON_BG
-                pygame.draw.rect(surface, color, rect, width=2, border_radius=8)
-            elif option:
-                pygame.draw.rect(
-                    surface, (70, 78, 86) if over else (50, 56, 62), rect, border_radius=8
-                )
-            else:
-                bg = theme.BUTTON_BG_OVER if over else theme.BUTTON_BG
-                pygame.draw.rect(surface, bg, rect, border_radius=8)
-            text = font.render(label, True, theme.TEXT)
-        surface.blit(text, text.get_rect(center=rect.center))
+            chrome.draw_button(
+                surface, rect, label, font,
+                hovered=over,
+                primary=(bordered or not option),
+            )
         self._buttons[bid] = rect
         return rect.bottom + (8 if self._on_scroll else 12)
 
@@ -745,12 +745,14 @@ class ServerBrowserScreen:
             )
             txt_color = INK
         else:
-            pygame.draw.rect(surface, (30, 34, 40), rect, border_radius=6)
+            pygame.draw.rect(surface, (14, 15, 20), rect, border_radius=6)
             pygame.draw.rect(
-                surface, theme.TEXT if focused else (90, 96, 104), rect, width=2, border_radius=6
+                surface, theme.GOLD_BRIGHT if focused else theme.BORDER_IRON,
+                rect, width=2, border_radius=6,
             )
             txt_color = theme.TEXT
         shown = field.value + ("_" if focused else "")
-        surface.blit(self.font.render(shown, True, txt_color), (rect.x + 10, rect.y + 3))
+        text = self.field_font.render(shown, True, txt_color)
+        surface.blit(text, (rect.x + 10, rect.y + (rect.height - text.get_height()) // 2))
         self._fields[fid] = rect
         return rect.bottom + 10

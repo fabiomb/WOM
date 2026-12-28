@@ -6,6 +6,7 @@ import pytest
 
 from wom.core.config import load_game_config, load_unit_classes
 from wom.core.game import Game, Player
+from wom.core.hexgrid import hex_world_pos
 from wom.core.orders import MoveOrder
 from wom.core.victory import VictoryMode
 from wom.core.worldmap import Fort, Terrain, WorldMap
@@ -32,18 +33,51 @@ def _motion(waypoints, army_id=0, alive=True) -> ArmyMotion:
 
 def test_interpolacion_entre_tiles():
     m = _motion([(0, 0), (1, 0), (1, 1)])
-    assert m.position_at(0.0) == (0.0, 0.0)
-    half_tile = 0.5 / TILES_PER_SECOND
-    assert m.position_at(half_tile) == (0.5, 0.0)
-    assert m.position_at(m.duration) == (1.0, 1.0)
-    assert m.position_at(999.0) == (1.0, 1.0)  # nunca pasa el final
+    p0 = hex_world_pos((0, 0))
+    p1 = hex_world_pos((1, 0))
+    p2 = hex_world_pos((1, 1))
+    assert m.position_at(0.0) == pytest.approx(p0)
+    # Punto medio (u = 0.5): smoothstep conserva exactamente 0.5 → llega a p1.
+    assert m.position_at(m.duration * 0.5) == pytest.approx(p1)
+    # Extremo final y clamping pasado el final.
+    assert m.position_at(m.duration) == pytest.approx(p2)
+    assert m.position_at(999.0) == pytest.approx(p2)  # nunca pasa el final
     assert m.duration == 2 / TILES_PER_SECOND
+
+    # En un tramo único de 2 tiles: progresión smoothstep monótona y punto medio exacto.
+    seg = _motion([(0, 0), (1, 0)])
+    assert seg.position_at(seg.duration * 0.5) == pytest.approx(
+        ((p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2)
+    )
+    xs = [seg.position_at(seg.duration * u)[0] for u in (0.0, 0.25, 0.5, 0.75, 1.0)]
+    assert xs == sorted(xs) and len(set(xs)) == len(xs)
+    # Suavizado en extremos: a u=0.25 avanza menos que la recta, a u=0.75 más.
+    linear_q1 = p0[0] + (p1[0] - p0[0]) * 0.25
+    linear_q3 = p0[0] + (p1[0] - p0[0]) * 0.75
+    assert p0[0] < xs[1] < linear_q1
+    assert linear_q3 < xs[3] < p1[0]
+
+
+def test_clash_pulse_index():
+    attacker = _motion([(1, 1), (2, 1)], army_id=0)
+    defender = _motion([(3, 1)], army_id=1)
+    anim = TurnAnimation([attacker, defender], clashes=[(0, 1)])
+    march = anim.move_duration
+    assert anim.clash_pulse_index(march * 0.5) == -1
+    assert anim.clash_pulse_index(march + CLASH_SECONDS) == -1
+    seen = [
+        anim.clash_pulse_index(march + (i + 0.5) * CLASH_SECONDS / CLASH_PULSES)
+        for i in range(CLASH_PULSES)
+    ]
+    assert seen == list(range(CLASH_PULSES))
+    anim.skip()
+    assert anim.clash_pulse_index(march + 0.1) == -1
 
 
 def test_ejercito_quieto_no_anima():
     m = _motion([(3, 4)])
     assert m.duration == 0.0
-    assert m.position_at(0.0) == (3.0, 4.0)
+    assert m.position_at(0.0) == pytest.approx(hex_world_pos((3, 4)))
 
 
 def test_turn_animation_termina_y_se_saltea():
@@ -67,22 +101,28 @@ def test_fases_de_choque_y_retirada():
 
     # durante la marcha el defensor espera quieto (la retirada va al final)
     by_id = dict((m.army_id, p) for m, p in anim.positions(march / 2))
-    assert by_id[1] == (4.0, 1.0)
+    assert by_id[1] == pytest.approx(hex_world_pos((4, 1)))
 
     # pico de la primera embestida: ambos avanzan hacia el rival
     peak = march + CLASH_SECONDS / (CLASH_PULSES * 2)
     by_id = dict((m.army_id, p) for m, p in anim.positions(peak))
-    assert by_id[0][0] == pytest.approx(3 + CLASH_AMPLITUDE)
-    assert by_id[1][0] == pytest.approx(4 - CLASH_AMPLITUDE)
+    a_end = hex_world_pos((3, 1))
+    d_end = hex_world_pos((4, 1))
+    assert by_id[0][0] == pytest.approx(a_end[0] + CLASH_AMPLITUDE)
+    assert by_id[1][0] == pytest.approx(d_end[0] - CLASH_AMPLITUDE)
     effects = anim.clash_effects(peak)
-    assert effects == [((3.5, 1.0), pytest.approx(1.0))]
+    mid = ((a_end[0] + d_end[0]) / 2, (a_end[1] + d_end[1]) / 2)
+    assert len(effects) == 1
+    assert effects[0][0] == pytest.approx(mid)
+    assert effects[0][1] == pytest.approx(1.0)
     assert anim.clash_effects(march / 2) == []  # fuera de la fase: sin destello
 
     # fase de retirada: el defensor recién ahora recorre su paso
     halfway = march + CLASH_SECONDS + 0.5 / TILES_PER_SECOND
     by_id = dict((m.army_id, p) for m, p in anim.positions(halfway))
-    assert by_id[1] == pytest.approx((4.5, 1.0))
-    assert by_id[0] == (3.0, 1.0)  # el atacante ya no embiste
+    r_end = hex_world_pos((5, 1))
+    assert by_id[1] == pytest.approx(((d_end[0] + r_end[0]) / 2, (d_end[1] + r_end[1]) / 2))
+    assert by_id[0] == pytest.approx(a_end)  # el atacante ya no embiste
     assert not anim.finished(halfway)
     assert anim.finished(anim.duration)
 

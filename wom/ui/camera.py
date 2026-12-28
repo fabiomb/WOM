@@ -13,6 +13,8 @@ bordes (y se centra en los ejes donde el mapa entra completo).
 
 from __future__ import annotations
 
+from wom.core.hexgrid import hex_map_pixel_size, hex_to_pixel
+
 ZOOM_FACTORS = (1.0, 1.35, 1.8, 2.4, 3.0)
 MAX_TILE_SIZE = 128  # más allá los assets (64 px nativos) se pixelan demasiado
 EDGE_MARGIN = 28  # franja del borde del área (px) que dispara el paneo
@@ -70,6 +72,14 @@ class Camera:
         self._origin_y -= dy
         self._clamp()
 
+    def center_on(self, pos: tuple[int, int]) -> None:
+        """Centra la cámara en el hex `pos` (con efecto cuando hay zoom)."""
+        ax, ay, aw, ah = self.area
+        px, py = hex_to_pixel(pos, (0, 0), self.tile_size)
+        self._origin_x = ax + aw / 2.0 - px
+        self._origin_y = ay + ah / 2.0 - py
+        self._clamp()
+
     def edge_pan(
         self,
         mouse: tuple[int, int],
@@ -105,12 +115,12 @@ class Camera:
         return (self._origin_x, self._origin_y) != before
 
     def _clamp(self) -> None:
-        """Clampa el origen: centra los ejes donde el mapa entra en el área
-        y limita a los bordes donde el mapa es más grande que el área."""
+        """Clampa el origen: centra los ejes donde el mapa hexagonal entra en el
+        área y limita a los bordes donde el mapa es más grande que el área."""
         ax, ay, aw, ah = self.area
-        ts = self.tile_size
-        map_px_w = self.map_w * ts
-        map_px_h = self.map_h * ts
+        map_px_w, map_px_h = hex_map_pixel_size(
+            self.map_w, self.map_h, self.tile_size
+        )
         if map_px_w <= aw:
             self._origin_x = ax + (aw - map_px_w) / 2
         else:

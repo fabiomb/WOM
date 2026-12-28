@@ -27,7 +27,7 @@ from wom.core.worldmap import MAX_PLAYERS
 from wom.persistence.savegame import list_saves, save_info
 from wom.persistence.scenario import list_maps, load_scenario, scenario_info
 from wom.persistence.settings import Settings
-from wom.ui import scale, theme
+from wom.ui import chrome, fonts, scale, theme
 from wom.ui.assets import ASSETS_DIR
 from wom.ui.music import MusicPlayer
 from wom.ui.video import RESOLUTIONS, apply_video_settings
@@ -127,9 +127,11 @@ class MenuScreen:
         self._scenarios: list[dict] = []   # info de escenarios (con título)
         self._intro_image: pygame.Surface | None = None  # imagen del escenario
         self._intro_info: dict | None = None  # título/descripción del intro
-        self.title_font = pygame.font.SysFont(None, 72)
-        self.font = pygame.font.SysFont(None, 30)
-        self.small_font = pygame.font.SysFont(None, 22)
+        self.title_font = fonts.display(54, bold=True)
+        self.font = fonts.display(21, bold=True)
+        self.heading_font = fonts.display(17, bold=True)
+        self.option_font = fonts.ui(19, bold=True)
+        self.small_font = fonts.ui(18, bold=False)
         self._buttons: dict[str, pygame.Rect] = {}  # id → rect (del último draw)
         self._saves: list[dict] = []
         path = ASSETS_DIR / TITLE_IMAGE
@@ -344,12 +346,15 @@ class MenuScreen:
             self._on_scroll = True
         else:
             surface.fill(theme.BACKGROUND)
-            title = self.title_font.render("WOM", True, theme.TEXT)
-            surface.blit(title, title.get_rect(center=(window.centerx, 110)))
+            chrome.draw_text_shadow(
+                surface, "WARRIORS OF METAL", self.title_font,
+                (window.centerx, 110), theme.GOLD_BRIGHT, center=True,
+            )
             subtitle = self.small_font.render(
                 "Juego de estrategia militar por turnos", True, theme.TEXT_DIM
             )
             surface.blit(subtitle, subtitle.get_rect(center=(window.centerx, 160)))
+            chrome.draw_divider(surface, window.centerx - 220, window.centerx + 220, 184)
             area = pygame.Rect(0, 210, 560, window.height - 270)
             area.centerx = window.centerx
             self._on_scroll = False
@@ -435,11 +440,11 @@ class MenuScreen:
 
     def _draw_new(self, surface: pygame.Surface, area: pygame.Rect) -> None:
         y = area.y + 4
-        heading = self.small_font.render(
-            "CONFIGURACIÓN DE PARTIDA", True, INK if self._on_scroll else theme.TEXT
+        heading = self.heading_font.render(
+            "CONFIGURACIÓN DE PARTIDA", True, INK if self._on_scroll else theme.GOLD_BRIGHT
         )
         surface.blit(heading, heading.get_rect(midtop=(area.centerx, y)))
-        y += 26
+        y += 28
         width, height, forts, towns = MAP_SIZES[self.map_size]
         if self.map_source == "archivo":
             name = self.loaded_map_path.stem if self.loaded_map_path else "(elegir)"
@@ -631,9 +636,12 @@ class MenuScreen:
             line = pygame.Surface((max(1, x1 - x0), 2), pygame.SRCALPHA)
             line.fill((*INK, 120))
             surface.blit(line, (x0, y))
+            mx = (x0 + x1) // 2
+            pts = [(mx, y - 3), (mx + 4, y + 1), (mx, y + 5), (mx - 4, y + 1)]
+            pygame.draw.polygon(surface, INK, pts)
         else:
-            pygame.draw.line(surface, theme.TEXT_DIM, (x0, y), (x1, y), 1)
-        return y + 2
+            chrome.draw_divider(surface, x0, x1, y)
+        return y + 4
 
     def _button(
         self,
@@ -662,7 +670,7 @@ class MenuScreen:
         rect.centerx = area.centerx
         rect.y = y
         over = rect.collidepoint(scale.mouse_pos())
-        font = self.small_font if (option_style and self._on_scroll) else self.font
+        font = self.option_font if option_style else self.font
         if self._on_scroll:
             if bordered:
                 if over:
@@ -677,18 +685,13 @@ class MenuScreen:
                 highlight.fill((90, 55, 20, 45))
                 surface.blit(highlight, rect.topleft)
             text = font.render(label, True, INK_HOVER if over else INK)
+            surface.blit(text, text.get_rect(center=rect.center))
         else:
-            if bordered:
-                color = theme.BUTTON_BG_OVER if over else theme.BUTTON_BG
-                pygame.draw.rect(surface, color, rect, width=2, border_radius=8)
-            else:
-                if option_style:
-                    bg = (50, 56, 62) if not over else (70, 78, 86)
-                else:
-                    bg = theme.BUTTON_BG_OVER if over else theme.BUTTON_BG
-                pygame.draw.rect(surface, bg, rect, border_radius=8)
-            text = font.render(label, True, theme.TEXT)
-        surface.blit(text, text.get_rect(center=rect.center))
+            chrome.draw_button(
+                surface, rect, label, font,
+                hovered=over,
+                primary=(bordered or not option_style),
+            )
         self._buttons[bid] = rect
         return rect.bottom + (8 if self._on_scroll else BUTTON_GAP)
 

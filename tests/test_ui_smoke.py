@@ -544,8 +544,9 @@ def test_zoom_con_la_rueda(screen, game_screen):
     assert renderer.tile_size > base
     # round-trip de coordenadas con el origen desplazado por el zoom
     assert renderer.screen_to_tile(renderer.tile_center((5, 5)), game_screen.game) == (5, 5)
-    # un punto del HUD nunca mapea a un tile (aunque el mapa "siga" debajo)
-    assert renderer.screen_to_tile(game_screen.hud.rect.center, game_screen.game) is None
+    # un punto de la barra superior del HUD nunca mapea a un tile (aunque el mapa "siga" debajo)
+    assert renderer.screen_to_tile(game_screen.hud.topbar_rect.center, game_screen.game) is None
+    assert game_screen.hud.hit_ui(game_screen.hud.topbar_rect.center)
     game_screen.draw(screen)  # dibuja recortado al área sin romper
     game_screen.handle_event(pygame.event.Event(pygame.MOUSEWHEEL, {"x": 0, "y": -1}))
     assert renderer.tile_size == base  # vuelve al encuadre completo
@@ -553,6 +554,8 @@ def test_zoom_con_la_rueda(screen, game_screen):
 
 def test_grab_con_boton_del_medio(screen, game_screen):
     camera = game_screen.renderer.camera
+    # Dos niveles de zoom aseguran margen amplio en ambos ejes antes del clamp.
+    game_screen.handle_event(pygame.event.Event(pygame.MOUSEWHEEL, {"x": 0, "y": 1}))
     game_screen.handle_event(pygame.event.Event(pygame.MOUSEWHEEL, {"x": 0, "y": 1}))
     before = camera.origin
     game_screen.handle_event(pygame.event.Event(

@@ -34,6 +34,7 @@ from wom.ui.music import MusicPlayer
 from wom.ui.sound import SoundPlayer
 from wom.ui.scenario_intro_overlay import ScenarioIntroOverlay
 from wom.ui.music_overlay import MusicOverlay
+from wom.ui.transition import ScreenFade
 from wom.ui.video import apply_video_settings, parse_resolution
 
 WINDOW_TITLE = "WOM"
@@ -162,6 +163,9 @@ def run(seed: int | None = None, ai_level: str = "medio") -> None:
     current: MenuScreen | GameScreen | MultiplayerScreen = MenuScreen(
         ai_level, seed, music=music, sound=sound
     )
+    fade = ScreenFade()
+    fade.trigger()
+    dt = 0.0
     running = True
     while running:
         for event in pygame.event.get():
@@ -183,6 +187,7 @@ def run(seed: int | None = None, ai_level: str = "medio") -> None:
                 if not consumed:
                     current.handle_event(event)
 
+        prev_screen = current
         if isinstance(current, MenuScreen):
             action = current.take_action()
             next_screen: MenuScreen | GameScreen | MultiplayerScreen | None = None
@@ -232,11 +237,15 @@ def run(seed: int | None = None, ai_level: str = "medio") -> None:
             elif current.wants_menu:
                 current = MenuScreen(ai_level, seed, music=music, sound=sound)
 
+        if current is not prev_screen:
+            fade.trigger()
+
         current.draw(canvas)
         music_overlay.draw(canvas)
+        fade.draw(canvas, dt)
         scale.present(pygame.display.get_surface(), canvas)
         pygame.display.flip()
-        clock.tick(theme.FPS)
+        dt = min(clock.tick(theme.FPS) / 1000.0, 0.1)
 
     if isinstance(current, MenuScreen):
         current.close()  # corta el video de portada si se salió desde el menú

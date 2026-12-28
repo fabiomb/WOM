@@ -17,13 +17,15 @@ import pygame
 from wom.core.game import Game
 from wom.core.victory import VictoryMode
 from wom.core.worldmap import Terrain
-from wom.ui import theme
-from wom.ui.assets import load_scaled
+from wom.ui import chrome, fonts, theme
+from wom.ui.assets import Assets, load_scaled
 
-# Tamaños de los sprites reales (mismos PNG que el mapa) que se muestran en la
-# ayuda, para que el jugador identifique cada elemento tal como lo ve en juego.
+# Tamaños de los sprites reales (mismos PNG/hexágonos que el mapa) que se
+# muestran en la ayuda, para que el jugador identifique cada elemento tal como
+# lo ve en juego.
 UNIT_SPRITE = 44
-TILE_SPRITE = 40
+TILE_SPRITE = 34
+SITE_SPRITE = 40
 TERRAIN_NAMES = {
     Terrain.PLAINS: "Llanura",
     Terrain.FOREST: "Bosque",
@@ -32,6 +34,7 @@ TERRAIN_NAMES = {
     Terrain.MOUNTAIN_LIGHT: "Colina",
     Terrain.MARSH: "Pantano",
     Terrain.WATER: "Agua",
+    Terrain.BRIDGE_H: "Puente",
 }
 # Detalle táctico extra que se muestra junto al costo de movimiento en la
 # leyenda del mapa (las variantes livianas y el pantano tienen su gracia).
@@ -39,6 +42,7 @@ TERRAIN_DETAIL = {
     Terrain.FOREST_LIGHT: "cubre al partisano; estorba a caballero y arquero",
     Terrain.MOUNTAIN_LIGHT: "favorece a arquero y partisano",
     Terrain.MARSH: "frena a todos salvo al partisano (que además pelea mejor)",
+    Terrain.BRIDGE_H: "permite cruzar ríos y lagos (costo 1)",
 }
 VICTORY_LABELS = {
     VictoryMode.TOTAL: ("Total", "Eliminá todos los ejércitos y fuertes del rival."),
@@ -46,11 +50,10 @@ VICTORY_LABELS = {
     VictoryMode.TIME: ("Tiempo", "Al turno límite gana quien tenga más territorio y tropas."),
 }
 
-PANEL = (28, 32, 38)
-PANEL_BORDER = (90, 100, 110)
-HEADER_BG = (44, 50, 58)
-ROW_ALT = (36, 41, 47)
-ACCENT = (250, 220, 60)
+PANEL_BG = (14, 15, 20, 244)
+HEADER_BG = (28, 30, 38)
+ROW_ALT = (23, 25, 32)
+ACCENT = theme.GOLD_BRIGHT
 
 
 class HelpOverlay:
@@ -58,12 +61,13 @@ class HelpOverlay:
 
     def __init__(self) -> None:
         self.visible = False
-        self.title_font = pygame.font.SysFont(None, 44)
-        self.h_font = pygame.font.SysFont(None, 30)
-        self.font = pygame.font.SysFont(None, 24)
-        self.small_font = pygame.font.SysFont(None, 20)
-        # Sprites reales (los mismos PNG del mapa), cargados perezosamente en el
-        # primer dibujo y cacheados. Las claves de unidades salen de la config.
+        self.title_font = fonts.display(30, bold=True)
+        self.h_font = fonts.display(19, bold=True)
+        self.font = fonts.ui(19, bold=True)
+        self.small_font = fonts.ui(16, bold=False)
+        self.table_head_font = fonts.ui(15, bold=True)
+        # Sprites reales (hexágonos Dark Fantasy + PNGs del mapa), cargados
+        # perezosamente en el primer dibujo y cacheados.
         self._units: dict[str, pygame.Surface] = {}
         self._terrain: dict[Terrain, pygame.Surface] = {}
         self._sites: dict[str, pygame.Surface] = {}
@@ -71,15 +75,17 @@ class HelpOverlay:
     def _ensure_sprites(self, game: Game) -> None:
         if self._terrain:
             return
+        hex_assets = Assets(TILE_SPRITE)
         self._terrain = {
-            t: load_scaled(t.value, TILE_SPRITE)
+            t: hex_assets.terrain[t]
             for t in (
                 Terrain.PLAINS, Terrain.FOREST, Terrain.FOREST_LIGHT,
-                Terrain.MOUNTAIN, Terrain.MOUNTAIN_LIGHT, Terrain.MARSH, Terrain.WATER,
+                Terrain.MOUNTAIN, Terrain.MOUNTAIN_LIGHT, Terrain.MARSH,
+                Terrain.WATER, Terrain.BRIDGE_H,
             )
         }
         self._units = {cid: load_scaled(cid, UNIT_SPRITE) for cid in game.classes}
-        self._sites = {name: load_scaled(name, TILE_SPRITE) for name in ("fort", "town")}
+        self._sites = {name: load_scaled(name, SITE_SPRITE) for name in ("fort", "town")}
 
     def toggle(self) -> None:
         self.visible = not self.visible
@@ -110,17 +116,26 @@ class HelpOverlay:
 
         panel = pygame.Rect(0, 0, 1580, 940)
         panel.center = (w // 2, h // 2)
-        pygame.draw.rect(surface, PANEL, panel, border_radius=12)
-        pygame.draw.rect(surface, PANEL_BORDER, panel, 2, border_radius=12)
+        chrome.draw_panel(
+            surface, panel,
+            bg=PANEL_BG,
+            border=theme.BORDER_IRON,
+            accent=theme.BORDER_BRONZE,
+            radius=12,
+            rivets=True,
+        )
 
-        title = self.title_font.render("Cómo jugar — ayuda rápida", True, ACCENT)
-        surface.blit(title, (panel.x + 36, panel.y + 26))
+        chrome.draw_text_shadow(
+            surface, "CÓMO JUGAR — AYUDA RÁPIDA", self.title_font,
+            (panel.x + 36, panel.y + 22), ACCENT,
+        )
         hint = self.small_font.render(
             "F1 / ESC / clic para cerrar", True, theme.TEXT_DIM
         )
-        surface.blit(hint, hint.get_rect(topright=(panel.right - 36, panel.y + 36)))
+        surface.blit(hint, hint.get_rect(topright=(panel.right - 36, panel.y + 34)))
+        chrome.draw_divider(surface, panel.x + 36, panel.right - 36, panel.y + 72)
 
-        top = panel.y + 92
+        top = panel.y + 90
         col_gap = 40
         left = pygame.Rect(panel.x + 36, top, 880, 560)
         right = pygame.Rect(left.right + col_gap, top, panel.right - 36 - (left.right + col_gap), 560)
@@ -131,22 +146,19 @@ class HelpOverlay:
         bottom_left = self._draw_troops(surface, game, left)
         self._draw_map_and_sites(surface, game, right)
         self._draw_victory(
-            surface, game, pygame.Rect(left.x, bottom_left + 24, left.width, 0)
+            surface, game, pygame.Rect(left.x, bottom_left + 22, left.width, 0)
         )
 
         self._draw_start_here(
-            surface, pygame.Rect(panel.x + 36, top + 580, panel.width - 72, 0)
+            surface, pygame.Rect(panel.x + 36, top + 584, panel.width - 72, 0)
         )
 
     # --- secciones -----------------------------------------------------------
 
-    def _section_title(self, surface, text, x, y) -> int:
-        label = self.h_font.render(text, True, theme.TEXT)
-        surface.blit(label, (x, y))
-        pygame.draw.line(
-            surface, PANEL_BORDER, (x, y + 32), (x + 360, y + 32), 1
-        )
-        return y + 44
+    def _section_title(self, surface, text, x, y, width: int = 360) -> int:
+        chrome.draw_text_shadow(surface, text, self.h_font, (x, y), theme.GOLD_BRIGHT)
+        chrome.draw_divider(surface, x, x + width, y + 30)
+        return y + 40
 
     @staticmethod
     def _wrap(text: str, font: pygame.font.Font, max_width: int, max_lines: int = 2):
@@ -195,7 +207,7 @@ class HelpOverlay:
         return out
 
     def _draw_troops(self, surface, game: Game, rect: pygame.Rect) -> int:
-        y = self._section_title(surface, "Tipos de tropa", rect.x, rect.y)
+        y = self._section_title(surface, "Tipos de tropa", rect.x, rect.y, rect.width)
         # Cabecera de columnas.
         cols = [
             ("Clase", rect.x + 56),
@@ -206,9 +218,15 @@ class HelpOverlay:
             ("Vence a", rect.x + 690),
         ]
         head = pygame.Rect(rect.x, y, rect.width, 30)
-        pygame.draw.rect(surface, HEADER_BG, head)
+        pygame.draw.rect(surface, HEADER_BG, head, border_radius=4)
+        pygame.draw.line(
+            surface, theme.BORDER_BRONZE,
+            (head.left, head.bottom - 1), (head.right, head.bottom - 1), 1,
+        )
         for text, cx in cols:
-            surface.blit(self.small_font.render(text, True, theme.TEXT_DIM), (cx, y + 7))
+            surface.blit(
+                self.table_head_font.render(text, True, theme.GOLD_BRIGHT), (cx, y + 6)
+            )
         y += 34
 
         # Orden de presentación fijo (de más liviano a más pesado).
@@ -269,35 +287,40 @@ class HelpOverlay:
         return y + 30  # borde inferior de la sección (para apilar "Cómo se gana")
 
     def _draw_map_and_sites(self, surface, game: Game, rect: pygame.Rect) -> int:
-        y = self._section_title(surface, "El mapa", rect.x, rect.y)
+        y = self._section_title(surface, "El mapa", rect.x, rect.y, rect.width)
         costs = game.config.get("costo_terreno", {})
         terrains = (
             Terrain.PLAINS, Terrain.FOREST, Terrain.FOREST_LIGHT,
-            Terrain.MOUNTAIN, Terrain.MOUNTAIN_LIGHT, Terrain.MARSH, Terrain.WATER,
+            Terrain.MOUNTAIN, Terrain.MOUNTAIN_LIGHT, Terrain.MARSH,
+            Terrain.WATER, Terrain.BRIDGE_H,
         )
+        row_h = 44
         for terrain in terrains:
             sprite = self._terrain.get(terrain)
             if sprite is not None:
-                surface.blit(sprite, (rect.x, y))
+                srect = sprite.get_rect(center=(rect.x + 20, y + row_h // 2))
+                surface.blit(sprite, srect)
             name = TERRAIN_NAMES[terrain]
             if terrain is Terrain.WATER:
                 detail = "intransitable (solo por puentes)"
+            elif terrain is Terrain.BRIDGE_H:
+                detail = TERRAIN_DETAIL[terrain]
             else:
                 detail = f"costo de movimiento {costs.get(terrain.value, '?')}"
                 extra = TERRAIN_DETAIL.get(terrain)
                 if extra:
                     detail += f" — {extra}"
-            surface.blit(self.font.render(name, True, theme.TEXT), (rect.x + 52, y + 4))
+            surface.blit(self.font.render(name, True, theme.TEXT), (rect.x + 48, y + 6))
             # Detalle envuelto a 2 líneas (bosque ralo y pantano son largos).
             self._blit_lines(
                 surface,
-                self._wrap(detail, self.small_font, (rect.x + rect.width) - (rect.x + 200) - 8),
-                self.small_font, theme.TEXT_DIM, rect.x + 200, y + 4,
+                self._wrap(detail, self.small_font, (rect.x + rect.width) - (rect.x + 178) - 8),
+                self.small_font, theme.TEXT_DIM, rect.x + 178, y + 6,
             )
-            y += TILE_SPRITE + 8
+            y += row_h
 
         y += 8
-        y = self._section_title(surface, "Sitios", rect.x, y)
+        y = self._section_title(surface, "Sitios", rect.x, y, rect.width)
         for icon, name, lines in (
             ("fort", "Fuerte",
              "Produce tropas (reserva) y defiende fuerte (x1.5). Crea ejércitos desde él."),
@@ -308,28 +331,32 @@ class HelpOverlay:
             if sprite is not None:
                 surface.blit(sprite, (rect.x, y))
             surface.blit(self.font.render(name, True, theme.TEXT), (rect.x + 52, y + 2))
-            surface.blit(self.small_font.render(lines, True, theme.TEXT_DIM), (rect.x + 52, y + 26))
-            y += TILE_SPRITE + 16
+            self._blit_lines(
+                surface,
+                self._wrap(lines, self.small_font, rect.width - 56),
+                self.small_font, theme.TEXT_DIM, rect.x + 52, y + 24,
+            )
+            y += SITE_SPRITE + 16
         return y
 
     def _draw_victory(self, surface, game: Game, rect: pygame.Rect) -> None:
-        y = self._section_title(surface, "Cómo se gana", rect.x, rect.y)
+        y = self._section_title(surface, "Cómo se gana", rect.x, rect.y, rect.width)
         for mode, (name, desc) in VICTORY_LABELS.items():
             active = mode is game.victory_mode
             color = ACCENT if active else theme.TEXT_DIM
             if active:
-                # Marcador dibujado (un triángulo): la fuente por defecto no
-                # trae glyphs geométricos como ▶ y los muestra como un cuadro.
+                # Marcador dibujado (rombo/triángulo heráldico): la fuente no
+                # depende de glyphs geométricos Unicode.
                 pygame.draw.polygon(
                     surface, ACCENT,
                     [(rect.x, y + 4), (rect.x, y + 18), (rect.x + 12, y + 11)],
                 )
             surface.blit(self.font.render(name, True, color), (rect.x + 22, y))
-            surface.blit(self.small_font.render(desc, True, theme.TEXT_DIM), (rect.x + 150, y + 4))
+            surface.blit(self.small_font.render(desc, True, theme.TEXT_DIM), (rect.x + 150, y + 3))
             y += 32
 
     def _draw_start_here(self, surface, rect: pygame.Rect) -> None:
-        y = self._section_title(surface, "Por dónde empezar", rect.x, rect.y)
+        y = self._section_title(surface, "Por dónde empezar", rect.x, rect.y, rect.width)
         steps = [
             "1. Hacé clic en tu ejército inicial (los anillos amarillos lo señalan).",
             "2. Clic en un destino para trazar la ruta y apretá Fin del turno (Enter).",

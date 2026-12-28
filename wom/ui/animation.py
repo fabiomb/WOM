@@ -29,7 +29,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 
-from wom.core.worldmap import Coord
+from wom.core.hexgrid import Coord, hex_world_pos
 
 TILES_PER_SECOND = 6.0
 
@@ -122,16 +122,30 @@ class ArmyMotion:
     troops: int
     waypoints: list[Coord]  # tiles pisados este turno; [pos] si no se movió
     alive: bool = True
+    composition: dict[str, int] | None = None
 
     def position_at(self, elapsed_seconds: float) -> FloatCoord:
-        """Posición interpolada tras `elapsed_seconds` de animación."""
-        progress = elapsed_seconds * TILES_PER_SECOND  # en tiles recorridos
+        """Posición interpolada en espacio continuo de hexes tras `elapsed_seconds`.
+
+        Aplica un suavizado sutil (mezcla lineal + smoothstep) para que la
+        marcha arranque y frene con peso táctico conservando los extremos y el
+        punto medio exactos.
+        """
         last = len(self.waypoints) - 1
-        if progress >= last:
-            return tuple(map(float, self.waypoints[-1]))
+        if elapsed_seconds <= 0.0 or last <= 0:
+            return hex_world_pos(self.waypoints[0])
+        duration = self.duration
+        if elapsed_seconds >= duration:
+            return hex_world_pos(self.waypoints[-1])
+        u = elapsed_seconds / duration
+        eased = 0.65 * u + 0.35 * (u * u * (3.0 - 2.0 * u))
+        progress = eased * last
         i = int(progress)
+        if i >= last:
+            return hex_world_pos(self.waypoints[-1])
         t = progress - i
-        (x0, y0), (x1, y1) = self.waypoints[i], self.waypoints[i + 1]
+        x0, y0 = hex_world_pos(self.waypoints[i])
+        x1, y1 = hex_world_pos(self.waypoints[i + 1])
         return (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
 
     @property
@@ -155,6 +169,7 @@ class TurnAnimation:
         clashes: list[tuple[int, int]] = (),
         retreated_ids: frozenset[int] = frozenset(),
         troops_before: dict[int, int] | None = None,
+        compositions_before: dict[int, dict[str, int]] | None = None,
     ):
         self.motions: list[ArmyMotion] = []
         self._retreats: dict[int, ArmyMotion] = {}
@@ -167,8 +182,8 @@ class TurnAnimation:
             self.motions.append(motion)
 
         # Por choque: dirección de embestida de cada bando y punto del
-        # destello (medio camino entre ambos, en su posición de combate).
-        ends = {m.army_id: m.waypoints[-1] for m in self.motions}
+        # destello (medio camino entre ambos, en espacio continuo de hexes).
+        ends = {m.army_id: hex_world_pos(m.waypoints[-1]) for m in self.motions}
         self._clash_dirs: dict[int, FloatCoord] = {}
         self.clash_points: list[FloatCoord] = []
         for attacker_id, defender_id in clashes:
@@ -185,8 +200,17 @@ class TurnAnimation:
         # sus tropas previas a la batalla (`troops_before`: army_id → conteo
         # pre-turno); el conteo final aparecería antes de definirse nada.
         troops_before = troops_before or {}
+        compositions_before = compositions_before or {}
         self._pre_clash = {
-            m.army_id: replace(m, troops=troops_before[m.army_id])
+            m.army_id: replace(
+                m,
+                troops=troops_before[m.army_id],
+                composition=(
+                    dict(compositions_before[m.army_id])
+                    if m.army_id in compositions_before
+                    else m.composition
+                ),
+            )
             for m in self.motions
             if m.army_id in self._clash_dirs and m.army_id in troops_before
         }
@@ -257,6 +281,16 @@ class TurnAnimation:
             return 0.0
         return CLASH_AMPLITUDE * math.sin(math.pi * ((t * CLASH_PULSES) % 1.0))
 
+    def clash_pulse_index(self, elapsed_seconds: float) -> int:
+        """Índice de la embestida actual (`0 .. CLASH_PULSES - 1`) durante la
+        fase de choque, o `-1` fuera de ella (o si se salteó la animación)."""
+        if not self.clash_duration or self._skipped:
+            return -1
+        t = (elapsed_seconds - self.move_duration) / self.clash_duration
+        if not 0.0 <= t < 1.0:
+            return -1
+        return min(CLASH_PULSES - 1, int(t * CLASH_PULSES))
+
     def clash_effects(self, elapsed_seconds: float) -> list[tuple[FloatCoord, float]]:
         """(posición, intensidad 0..1) del destello de cada batalla en choque."""
         bump = self._clash_bump(elapsed_seconds)
@@ -309,6 +343,7 @@ def build_turn_animation(game, pre_turn_armies: list[dict]) -> TurnAnimation | N
                 troops=troops,
                 waypoints=[tuple(p) for p in waypoints],
                 alive=current is not None,
+                composition=dict(composition),
             )
         )
     for army in game.armies:  # creados durante el turno: estáticos
@@ -320,6 +355,7 @@ def build_turn_animation(game, pre_turn_armies: list[dict]) -> TurnAnimation | N
                     class_id=_dominant(army.composition),
                     troops=army.total_troops,
                     waypoints=[army.position],
+                    composition=dict(army.composition),
                 )
             )
     if all(len(m.waypoints) <= 1 for m in motions) and not game.last_clashes:
@@ -330,6 +366,9 @@ def build_turn_animation(game, pre_turn_armies: list[dict]) -> TurnAnimation | N
         frozenset(game.last_retreats),
         troops_before={
             data["id"]: sum(data["composition"].values()) for data in pre_turn_armies
+        },
+        compositions_before={
+            data["id"]: dict(data["composition"]) for data in pre_turn_armies
         },
     )
 

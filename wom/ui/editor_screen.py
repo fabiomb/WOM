@@ -25,9 +25,18 @@ import pygame
 
 from wom.core.config import load_game_config
 from wom.core.game import Game, Player
+from wom.core.hexgrid import fit_hex_width, hex_disk
 from wom.core.mapgen import MapParams, generate_map
 from wom.core.victory import VictoryMode
-from wom.core.worldmap import MAX_PLAYERS, NEUTRAL, Fort, Terrain, Town, WorldMap
+from wom.core.worldmap import (
+    BRIDGE_TERRAINS,
+    MAX_PLAYERS,
+    NEUTRAL,
+    Fort,
+    Terrain,
+    Town,
+    WorldMap,
+)
 from wom.persistence.scenario import (
     ScenarioDoc,
     list_maps,
@@ -35,13 +44,16 @@ from wom.persistence.scenario import (
     save_scenario,
     scenario_info,
 )
-from wom.ui import filedialog, scale, theme
+from wom.ui import chrome, filedialog, fonts, scale, theme
 from wom.ui.assets import Assets
 from wom.ui.dialogs import TroopPicker
 from wom.ui.menu_screen import AI_LEVELS, MAP_SIZES, VICTORY_LABELS, VICTORY_MODES
 from wom.ui.renderer import MapRenderer
+from wom.ui.tiling import auto_bridge_terrain, next_bridge_terrain
 
 # Herramientas de terreno: (Terrain, etiqueta corta) en el orden de la paleta.
+# 8 ítems -> 2 filas de 4. El puente elige su eje automáticamente al pintarlo
+# y cicla E-O -> NE-SO -> NO-SE al volver a clickearlo.
 TERRAIN_TOOLS: list[tuple[Terrain, str]] = [
     (Terrain.PLAINS, "Pradera"),
     (Terrain.FOREST, "Bosque"),
@@ -50,8 +62,7 @@ TERRAIN_TOOLS: list[tuple[Terrain, str]] = [
     (Terrain.MOUNTAIN_LIGHT, "Colina"),
     (Terrain.MARSH, "Pantano"),
     (Terrain.WATER, "Agua"),
-    (Terrain.BRIDGE_H, "Puente E-O"),
-    (Terrain.BRIDGE_V, "Puente N-S"),
+    (Terrain.BRIDGE_H, "Puente"),
 ]
 OWNERS = [NEUTRAL, *range(MAX_PLAYERS)]
 OWNER_LABELS = {NEUTRAL: "Neutral", **{i: f"Jugador {i + 1}" for i in range(MAX_PLAYERS)}}
@@ -84,6 +95,7 @@ class EditorScreen:
         self.game = _blank_game(width, height)
         self.tool = f"terrain:{Terrain.PLAINS.value}"
         self.owner = 0
+        self.brush_radius = 0  # 0 = 1 hex, 1 = disco de 7 hexes
         self.wants_menu = False
         self.notice: str | None = None
         self.notice_until = 0
@@ -118,15 +130,19 @@ class EditorScreen:
         }
         self.doc_image: bytes | None = None
 
-        self.font = pygame.font.SysFont(None, 30)
-        self.small_font = pygame.font.SysFont(None, 22)
+        self.title_font = fonts.display(22, bold=True)
+        self.heading_font = fonts.display(16, bold=True)
+        self.font = fonts.ui(20, bold=True)
+        self.small_font = fonts.ui(17, bold=False)
+        self.btn_font = fonts.ui(17, bold=True)
+        self.swatch_font = fonts.ui(15, bold=False)
         self.map_area = pygame.Rect(
             0, 0, theme.WINDOW_SIZE[0] - theme.SIDEBAR_WIDTH, theme.WINDOW_SIZE[1]
         )
         self.sidebar = pygame.Rect(
             self.map_area.right, 0, theme.SIDEBAR_WIDTH, theme.WINDOW_SIZE[1]
         )
-        self.swatch_assets = Assets(SWATCH)
+        self.swatch_assets = Assets(48)
         self.renderer: MapRenderer | None = None
         self._rebuild_renderer()
 
@@ -136,12 +152,11 @@ class EditorScreen:
 
     def _rebuild_renderer(self) -> None:
         """(Re)crea el renderer tras cambiar de mundo (nuevo/cargar/generar)."""
-        tile_size = max(
-            1,
-            min(
-                self.map_area.width // self.game.world.width,
-                self.map_area.height // self.game.world.height,
-            ),
+        tile_size = fit_hex_width(
+            self.map_area.width,
+            self.map_area.height,
+            self.game.world.width,
+            self.game.world.height,
         )
         self.renderer = MapRenderer(self.game, Assets(tile_size), self.map_area)
 
@@ -231,6 +246,8 @@ class EditorScreen:
             return
         if hit == "owner":
             self.owner = OWNERS[(OWNERS.index(self.owner) + 1) % len(OWNERS)]
+        elif hit == "brush":
+            self.brush_radius = 1 if self.brush_radius == 0 else 0
         elif hit.startswith("tool:"):
             self.tool = hit[len("tool:"):]
         elif hit == "new":
@@ -288,7 +305,22 @@ class EditorScreen:
             return
         if self.tool.startswith("terrain:"):
             terrain = Terrain(self.tool[len("terrain:"):])
-            self.set_terrain(tile, terrain)
+            if terrain in BRIDGE_TERRAINS:
+                current = self.game.world.terrain_at(tile)
+                if current in BRIDGE_TERRAINS:
+                    if not dragging:
+                        self.set_terrain(tile, next_bridge_terrain(current))
+                else:
+                    self.set_terrain(tile, auto_bridge_terrain(self.game.world, tile))
+                return
+            if self.brush_radius > 0:
+                world = self.game.world
+                for h in hex_disk(tile, self.brush_radius):
+                    if world.in_bounds(h):
+                        world.tiles[h[1]][h[0]] = terrain
+                self.renderer.refresh_terrain()
+            else:
+                self.set_terrain(tile, terrain)
         elif dragging:
             return  # sitios y tropas solo se colocan con click, no en arrastre
         elif self.tool == "fort":
@@ -326,7 +358,7 @@ class EditorScreen:
 
         El dueño Neutral no aplica a tropas: cae a Jugador 1.
         """
-        owner = self.owner if self.owner in (0, 1) else 0
+        owner = self.owner if 0 <= self.owner < MAX_PLAYERS else 0
         self.game.armies = [a for a in self.game.armies if a.position != tile]
         comp = composition or dict(self.config["ejercito_inicial"])
         self.game.spawn_army(owner, tile, dict(comp))
@@ -578,125 +610,159 @@ class EditorScreen:
     def _draw_sidebar(self, surface: pygame.Surface) -> None:
         self._buttons.clear()
         pygame.draw.rect(surface, theme.SIDEBAR_BG, self.sidebar)
+        # Borde izquierdo forjado separando lienzo y paleta.
+        pygame.draw.line(
+            surface, theme.BORDER_IRON,
+            (self.sidebar.left, 0), (self.sidebar.left, self.sidebar.bottom), 2,
+        )
+        pygame.draw.line(
+            surface, theme.BORDER_BRONZE,
+            (self.sidebar.left + 3, 0), (self.sidebar.left + 3, self.sidebar.bottom), 1,
+        )
         x = self.sidebar.x + 20
-        y = 18
-        title = self.font.render("Editor de mapas", True, theme.TEXT)
-        surface.blit(title, (x, y))
-        y += 38
+        right = self.sidebar.right - 20
+        y = 16
+        chrome.draw_text_shadow(
+            surface, "EDITOR DE MAPAS", self.title_font, (x, y), theme.GOLD_BRIGHT
+        )
+        y += 34
         # Archivo en edición: el nombre del `.wom` o "(sin guardar)".
         editing = self.current_path.stem if self.current_path is not None else "(sin guardar)"
         name = self.small_font.render(f"Editando: {editing}", True, theme.TEXT_DIM)
         surface.blit(name, (x, y))
-        y += 24
+        y += 22
         # Metadata en edición (la edita el botón "Datos del escenario").
-        title = self.doc_meta["title"].strip() or "(sin título)"
+        meta_title = self.doc_meta["title"].strip() or "(sin título)"
         img_mark = " · con imagen" if self.doc_image is not None else ""
-        meta = self.small_font.render(f"Título: {title}{img_mark}", True, theme.TEXT_DIM)
+        meta = self.small_font.render(f"Título: {meta_title}{img_mark}", True, theme.TEXT_DIM)
         surface.blit(meta, (x, y))
-        y += 28
+        y += 26
+        chrome.draw_divider(surface, x, right, y)
+        y += 12
 
         y = self._sidebar_button(surface, "owner", f"Dueño: {OWNER_LABELS[self.owner]}", x, y)
-        y += 6
+        owner_rect = self._buttons["owner"]
+        chrome.draw_crest(surface, (owner_rect.x + 22, owner_rect.centery), 10, self.owner)
+        brush_label = "Pincel: 1 hex" if self.brush_radius == 0 else "Pincel: 7 hexes"
+        y = self._sidebar_button(surface, "brush", brush_label, x, y)
+        y += 4
 
-        y = self._palette_label(surface, "Terreno", x, y)
+        y = self._palette_label(surface, "Terreno", x, right, y)
         terrain_swatches = [
             (f"terrain:{t.value}", self.swatch_assets.terrain[t], label)
             for t, label in TERRAIN_TOOLS
         ]
-        y = self._swatch_grid(surface, terrain_swatches, x, y)
+        y = self._swatch_grid(surface, terrain_swatches, x, right, y)
 
-        y = self._palette_label(surface, "Sitios y tropas", x, y)
+        y = self._palette_label(surface, "Sitios y tropas", x, right, y)
         site_swatches = [
             ("fort", self.swatch_assets.icons["fort"], "Fuerte"),
             ("town", self.swatch_assets.icons["town"], "Pueblo"),
             ("army", self.swatch_assets.units["soldado"], "Ejército"),
             ("erase", None, "Borrar"),
         ]
-        y = self._swatch_grid(surface, site_swatches, x, y)
-        y += 8
+        y = self._swatch_grid(surface, site_swatches, x, right, y)
+        chrome.draw_divider(surface, x, right, y)
+        y += 14
 
-        for bid, label in (
-            ("new", "Nuevo"),
-            ("metadata", "Datos del escenario"),
-            ("save", "Guardar"),
-            ("save_as", "Guardar como…"),
-            ("load", "Cargar mapa"),
-            ("generate", "Generar aleatorio"),
-            ("back", "Volver al menú (ESC)"),
+        for bid, label, primary in (
+            ("new", "Nuevo", False),
+            ("metadata", "Datos del escenario", False),
+            ("save", "Guardar", True),
+            ("save_as", "Guardar como…", False),
+            ("load", "Cargar mapa", False),
+            ("generate", "Generar aleatorio", False),
+            ("back", "Volver al menú (ESC)", False),
         ):
-            y = self._sidebar_button(surface, bid, label, x, y)
+            y = self._sidebar_button(surface, bid, label, x, y, primary=primary)
         y += 4
-        hint = self.small_font.render(
+        hint = self.swatch_font.render(
             "Click pinta · rueda zoom · botón medio arrastra", True, theme.TEXT_DIM
         )
         surface.blit(hint, (x, y))
         notice = self.notice if pygame.time.get_ticks() < self.notice_until else None
         if notice:
-            label = self.small_font.render(notice, True, theme.SELECTION)
-            surface.blit(label, (x, self.sidebar.bottom - 30))
+            chrome.draw_text_shadow(
+                surface, notice, self.small_font, (x, self.sidebar.bottom - 32),
+                theme.GOLD_BRIGHT,
+            )
 
-    def _palette_label(self, surface, text, x, y) -> int:
-        label = self.small_font.render(text, True, theme.TEXT_DIM)
-        surface.blit(label, (x, y))
-        return y + 26
+    def _palette_label(self, surface, text, x, right, y) -> int:
+        chrome.draw_text_shadow(surface, text.upper(), self.heading_font, (x, y), theme.GOLD_BRIGHT)
+        chrome.draw_divider(surface, x, right, y + 23)
+        return y + 32
 
-    def _swatch_grid(self, surface, items, x, y) -> int:
-        """Miniaturas de la paleta en filas; resalta la herramienta activa."""
+    def _swatch_grid(self, surface, items, x, right, y) -> int:
+        """Miniaturas de la paleta en 4 columnas centradas a lo ancho de la
+        sidebar, con aire generoso entre etiquetas."""
         per_row = 4
-        gap = 12
+        col_w = (right - x) // per_row
+        mouse = scale.mouse_pos()
         for i, (tool_id, sprite, label) in enumerate(items):
             col = i % per_row
             if col == 0 and i > 0:
-                y += SWATCH + 22
-            sx = x + col * (SWATCH + gap)
-            rect = pygame.Rect(sx, y, SWATCH, SWATCH)
-            pygame.draw.rect(surface, (50, 56, 62), rect, border_radius=6)
+                y += SWATCH + 28
+            cx = x + col * col_w + col_w // 2
+            rect = pygame.Rect(cx - SWATCH // 2, y, SWATCH, SWATCH)
+            active = self.tool == tool_id
+            over = rect.collidepoint(mouse)
+            bg = (40, 36, 30) if active else ((36, 40, 48) if over else (24, 26, 33))
+            border = theme.GOLD_BRIGHT if active else (
+                theme.BORDER_BRONZE if over else theme.BORDER_IRON
+            )
+            pygame.draw.rect(surface, bg, rect, border_radius=8)
             if sprite is not None:
                 surface.blit(sprite, sprite.get_rect(center=rect.center))
-            else:  # borrador: una X
-                pygame.draw.line(surface, theme.TEXT, rect.topleft, rect.bottomright, 4)
-                pygame.draw.line(surface, theme.TEXT, rect.topright, rect.bottomleft, 4)
-            if self.tool == tool_id:
-                pygame.draw.rect(surface, theme.SELECTION, rect, 3, border_radius=6)
-            cap = self.small_font.render(label, True, theme.TEXT_DIM)
-            surface.blit(cap, cap.get_rect(midtop=(rect.centerx, rect.bottom + 2)))
+            else:  # borrador: una X forjada
+                inset = rect.inflate(-18, -18)
+                pygame.draw.line(surface, theme.CRIMSON_BRIGHT, inset.topleft, inset.bottomright, 4)
+                pygame.draw.line(surface, theme.CRIMSON_BRIGHT, inset.topright, inset.bottomleft, 4)
+            pygame.draw.rect(surface, border, rect, 2 if active else 1, border_radius=8)
+            if active:
+                pygame.draw.rect(surface, theme.BORDER_BRONZE, rect.inflate(-6, -6), 1, border_radius=6)
+            cap_color = theme.GOLD_BRIGHT if active else (theme.TEXT if over else theme.TEXT_DIM)
+            cap = self.swatch_font.render(label, True, cap_color)
+            surface.blit(cap, cap.get_rect(midtop=(rect.centerx, rect.bottom + 4)))
             self._buttons[f"tool:{tool_id}"] = rect
-        return y + SWATCH + 28
+        return y + SWATCH + 30
 
-    def _sidebar_button(self, surface, bid, label, x, y) -> int:
-        rect = pygame.Rect(x, y, self.sidebar.width - 40, 40)
+    def _sidebar_button(self, surface, bid, label, x, y, *, primary: bool = False) -> int:
+        rect = pygame.Rect(x, y, self.sidebar.width - 40, 38)
         over = rect.collidepoint(scale.mouse_pos())
-        pygame.draw.rect(
-            surface, (70, 78, 86) if over else (50, 56, 62), rect, border_radius=6
-        )
-        text = self.small_font.render(label, True, theme.TEXT)
-        surface.blit(text, text.get_rect(center=rect.center))
+        chrome.draw_button(surface, rect, label, self.btn_font, hovered=over, primary=primary)
         self._buttons[bid] = rect
-        return rect.bottom + 10
+        return rect.bottom + 8
 
     def _draw_confirm(self, surface, title, detail, yes_label) -> None:
         overlay = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
         overlay.fill(theme.GAMEOVER_BG)
         surface.blit(overlay, (0, 0))
-        box = pygame.Rect(0, 0, 460, 150)
+        box = pygame.Rect(0, 0, 480, 170)
         box.center = surface.get_rect().center
-        pygame.draw.rect(surface, theme.SIDEBAR_BG, box, border_radius=8)
-        pygame.draw.rect(surface, theme.SELECTION, box, 2, border_radius=8)
-        title_text = self.font.render(title, True, theme.TEXT)
+        chrome.draw_panel(
+            surface, box,
+            bg=(16, 17, 22, 244),
+            border=theme.BORDER_IRON,
+            accent=theme.BORDER_BRONZE,
+            radius=10,
+            rivets=True,
+        )
+        chrome.draw_text_shadow(
+            surface, title, self.title_font,
+            (box.centerx, box.y + 32), theme.GOLD_BRIGHT, center=True,
+        )
         detail_text = self.small_font.render(detail, True, theme.TEXT_DIM)
-        surface.blit(title_text, title_text.get_rect(midtop=(box.centerx, box.y + 18)))
-        surface.blit(detail_text, detail_text.get_rect(midtop=(box.centerx, box.y + 50)))
-        yes = pygame.Rect(box.x + 30, box.bottom - 56, 180, 38)
-        no = pygame.Rect(box.right - 210, box.bottom - 56, 180, 38)
+        surface.blit(detail_text, detail_text.get_rect(midtop=(box.centerx, box.y + 58)))
+        chrome.draw_divider(surface, box.x + 28, box.right - 28, box.bottom - 66)
+        yes = pygame.Rect(box.x + 30, box.bottom - 52, 196, 38)
+        no = pygame.Rect(box.right - 226, box.bottom - 52, 196, 38)
         mouse = scale.mouse_pos()
-        for rect, text, base, hover in (
-            (yes, yes_label, theme.BUTTON_BG, theme.BUTTON_BG_OVER),
-            (no, "Cancelar (N)", (50, 56, 62), (70, 78, 86)),
-        ):
-            color = hover if rect.collidepoint(mouse) else base
-            pygame.draw.rect(surface, color, rect, border_radius=6)
-            label = self.font.render(text, True, theme.TEXT)
-            surface.blit(label, label.get_rect(center=rect.center))
+        chrome.draw_button(
+            surface, yes, yes_label, self.btn_font, hovered=yes.collidepoint(mouse), primary=True
+        )
+        chrome.draw_button(
+            surface, no, "Cancelar (N)", self.btn_font, hovered=no.collidepoint(mouse)
+        )
         self._dialog_buttons = {"yes": yes, "no": no}
 
 
@@ -710,8 +776,9 @@ class ListModal:
         self.title = title
         self.entries = entries  # (valor, etiqueta)
         self.empty = empty
-        self.font = pygame.font.SysFont(None, 30)
-        self.small_font = pygame.font.SysFont(None, 22)
+        self.title_font = fonts.display(20, bold=True)
+        self.font = fonts.ui(19, bold=True)
+        self.small_font = fonts.ui(17, bold=False)
         self._buttons: dict[str, pygame.Rect] = {}
 
     def handle_event(self, event: pygame.event.Event) -> str | None:
@@ -728,36 +795,40 @@ class ListModal:
         overlay.fill(theme.GAMEOVER_BG)
         surface.blit(overlay, (0, 0))
         rows = max(1, len(self.entries))
-        box = pygame.Rect(0, 0, 560, 120 + min(rows, 10) * 46)
+        box = pygame.Rect(0, 0, 560, 140 + min(rows, 10) * 46)
         box.center = surface.get_rect().center
-        pygame.draw.rect(surface, theme.SIDEBAR_BG, box, border_radius=8)
-        pygame.draw.rect(surface, theme.SELECTION, box, 2, border_radius=8)
+        chrome.draw_panel(
+            surface, box,
+            bg=(16, 17, 22, 244),
+            border=theme.BORDER_IRON,
+            accent=theme.BORDER_BRONZE,
+            radius=10,
+            rivets=True,
+        )
         self._buttons = {}
         mouse = scale.mouse_pos()
-        title = self.font.render(self.title, True, theme.TEXT)
-        surface.blit(title, title.get_rect(midtop=(box.centerx, box.y + 16)))
-        y = box.y + 58
+        chrome.draw_text_shadow(
+            surface, self.title, self.title_font,
+            (box.centerx, box.y + 30), theme.GOLD_BRIGHT, center=True,
+        )
+        chrome.draw_divider(surface, box.x + 28, box.right - 28, box.y + 52)
+        y = box.y + 66
         if not self.entries:
             label = self.small_font.render(self.empty, True, theme.TEXT_DIM)
-            surface.blit(label, label.get_rect(center=(box.centerx, y + 10)))
+            surface.blit(label, label.get_rect(center=(box.centerx, y + 14)))
             y += 46
         for value, text in self.entries[:10]:
             rect = pygame.Rect(box.x + 24, y, box.width - 48, 38)
-            over = rect.collidepoint(mouse)
-            pygame.draw.rect(
-                surface, (70, 78, 86) if over else (50, 56, 62), rect, border_radius=6
+            chrome.draw_button(
+                surface, rect, text, self.font, hovered=rect.collidepoint(mouse)
             )
-            label = self.small_font.render(text, True, theme.TEXT)
-            surface.blit(label, label.get_rect(midleft=(rect.x + 12, rect.centery)))
             self._buttons[value] = rect
             y += 46
-        cancel = pygame.Rect(box.centerx - 90, box.bottom - 50, 180, 38)
-        over = cancel.collidepoint(mouse)
-        pygame.draw.rect(
-            surface, (70, 78, 86) if over else (50, 56, 62), cancel, border_radius=6
+        chrome.draw_divider(surface, box.x + 28, box.right - 28, box.bottom - 62)
+        cancel = pygame.Rect(box.centerx - 96, box.bottom - 50, 192, 38)
+        chrome.draw_button(
+            surface, cancel, "Cancelar (ESC)", self.font, hovered=cancel.collidepoint(mouse)
         )
-        label = self.small_font.render("Cancelar (ESC)", True, theme.TEXT)
-        surface.blit(label, label.get_rect(center=cancel.center))
         self._buttons["cancel"] = cancel
 
 
@@ -799,8 +870,9 @@ class SaveForm:
         self.victory_mode = meta.get("victory_mode", VictoryMode.TOTAL)
         self.ai_level = meta.get("ai_level", "medio")
         self.active: str | None = "title"
-        self.font = pygame.font.SysFont(None, 30)
-        self.small_font = pygame.font.SysFont(None, 22)
+        self.title_font = fonts.display(22, bold=True)
+        self.font = fonts.ui(19, bold=True)
+        self.small_font = fonts.ui(17, bold=False)
         self._buttons: dict[str, pygame.Rect] = {}
         self.preview = self._load_preview_bytes(image_bytes)
 
@@ -874,28 +946,37 @@ class SaveForm:
         overlay = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
         overlay.fill(theme.GAMEOVER_BG)
         surface.blit(overlay, (0, 0))
-        box = pygame.Rect(0, 0, 640, 580)
+        box = pygame.Rect(0, 0, 640, 600)
         box.center = surface.get_rect().center
-        pygame.draw.rect(surface, theme.SIDEBAR_BG, box, border_radius=8)
-        pygame.draw.rect(surface, theme.SELECTION, box, 2, border_radius=8)
+        chrome.draw_panel(
+            surface, box,
+            bg=(16, 17, 22, 244),
+            border=theme.BORDER_IRON,
+            accent=theme.BORDER_BRONZE,
+            radius=10,
+            rivets=True,
+        )
         self._buttons = {}
         mouse = scale.mouse_pos()
-        title = self.font.render(self.heading, True, theme.TEXT)
-        surface.blit(title, title.get_rect(midtop=(box.centerx, box.y + 16)))
+        chrome.draw_text_shadow(
+            surface, self.heading, self.title_font,
+            (box.centerx, box.y + 30), theme.GOLD_BRIGHT, center=True,
+        )
+        chrome.draw_divider(surface, box.x + 26, box.right - 26, box.y + 52)
 
-        y = box.y + 60
+        y = box.y + 66
         for key, label in self.TEXT_FIELDS:
             cap = self.small_font.render(label, True, theme.TEXT_DIM)
             surface.blit(cap, (box.x + 26, y))
             rect = pygame.Rect(box.x + 26, y + 22, box.width - 52, 36)
             focused = self.active == key
-            pygame.draw.rect(surface, (24, 27, 30), rect, border_radius=6)
+            pygame.draw.rect(surface, (14, 15, 20), rect, border_radius=6)
             pygame.draw.rect(
-                surface, theme.SELECTION if focused else (70, 78, 86), rect, 2, border_radius=6
+                surface, theme.GOLD_BRIGHT if focused else theme.BORDER_IRON, rect, 2, border_radius=6
             )
             shown = self.fields[key] + ("_" if focused else "")
             text = self.small_font.render(shown, True, theme.TEXT)
-            surface.blit(text, (rect.x + 8, rect.y + 8))
+            surface.blit(text, (rect.x + 10, rect.y + 8))
             self._buttons[f"field:{key}"] = rect
             y += 70
 
@@ -906,26 +987,25 @@ class SaveForm:
             ("ai", f"Nivel de IA rival:  {self.ai_level}"),
         ):
             rect = pygame.Rect(box.x + 26, y, box.width - 52, 36)
-            over = rect.collidepoint(mouse)
-            pygame.draw.rect(
-                surface, (70, 78, 86) if over else (50, 56, 62), rect, border_radius=6
+            chrome.draw_button(
+                surface, rect, label, self.font, hovered=rect.collidepoint(mouse)
             )
-            text = self.small_font.render(label, True, theme.TEXT)
-            surface.blit(text, text.get_rect(midleft=(rect.x + 12, rect.centery)))
             self._buttons[key] = rect
             y += 46
 
+        chrome.draw_divider(surface, box.x + 26, box.right - 26, box.bottom - 64)
         yes = pygame.Rect(box.x + 26, box.bottom - 52, 260, 38)
         no = pygame.Rect(box.right - 286, box.bottom - 52, 260, 38)
-        for key, rect, label, base, hover in (
-            ("accept", yes, self.accept_label, theme.BUTTON_BG, theme.BUTTON_BG_OVER),
-            ("cancel", no, "Cancelar (ESC)", (50, 56, 62), (70, 78, 86)),
-        ):
-            color = hover if rect.collidepoint(mouse) else base
-            pygame.draw.rect(surface, color, rect, border_radius=6)
-            text = self.small_font.render(label, True, theme.TEXT)
-            surface.blit(text, text.get_rect(center=rect.center))
-            self._buttons[key] = rect
+        chrome.draw_button(
+            surface, yes, self.accept_label, self.font,
+            hovered=yes.collidepoint(mouse), primary=True,
+        )
+        chrome.draw_button(
+            surface, no, "Cancelar (ESC)", self.font,
+            hovered=no.collidepoint(mouse),
+        )
+        self._buttons["accept"] = yes
+        self._buttons["cancel"] = no
 
     def _draw_image_row(self, surface, box, y, mouse) -> int:
         """Fila de imagen: estado, ruta elegida, botón "Elegir imagen…" (diálogo
@@ -943,9 +1023,9 @@ class SaveForm:
         btn_w = 180
         field = pygame.Rect(box.x + 26, y, box.width - 52 - btn_w - 10, 36)
         focused = self.active == "image_path"
-        pygame.draw.rect(surface, (24, 27, 30), field, border_radius=6)
+        pygame.draw.rect(surface, (14, 15, 20), field, border_radius=6)
         pygame.draw.rect(
-            surface, theme.SELECTION if focused else (70, 78, 86), field, 2, border_radius=6
+            surface, theme.GOLD_BRIGHT if focused else theme.BORDER_IRON, field, 2, border_radius=6
         )
         shown = self.fields["image_path"] + ("_" if focused else "")
         text = self.small_font.render(shown, True, theme.TEXT)
@@ -960,12 +1040,9 @@ class SaveForm:
         self._buttons["field:image_path"] = field
 
         browse = pygame.Rect(field.right + 10, y, btn_w, 36)
-        over = browse.collidepoint(mouse)
-        pygame.draw.rect(
-            surface, (70, 78, 86) if over else (50, 56, 62), browse, border_radius=6
+        chrome.draw_button(
+            surface, browse, "Elegir imagen…", self.font, hovered=browse.collidepoint(mouse)
         )
-        blabel = self.small_font.render("Elegir imagen…", True, theme.TEXT)
-        surface.blit(blabel, blabel.get_rect(center=browse.center))
         self._buttons["browse_image"] = browse
         y += 44
 
@@ -977,7 +1054,9 @@ class SaveForm:
                 self.preview, (max(1, round(iw * f)), max(1, round(ih * f)))
             )
             rect = thumb.get_rect(midtop=(box.centerx, y))
-            pygame.draw.rect(surface, (20, 22, 25), rect.inflate(8, 8), border_radius=6)
+            frame = rect.inflate(8, 8)
+            pygame.draw.rect(surface, (14, 15, 20), frame, border_radius=6)
+            pygame.draw.rect(surface, theme.BORDER_BRONZE, frame, 1, border_radius=6)
             surface.blit(thumb, rect)
-            y += thumb.get_height() + 10
+            y += thumb.get_height() + 12
         return y

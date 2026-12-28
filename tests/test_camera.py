@@ -1,25 +1,31 @@
-"""Tests de la cámara del mapa (zoom + paneo), pura, sin pygame."""
+"""Tests de la cámara del mapa hexagonal (zoom + paneo), pura, sin pygame."""
 
+import math
+
+from wom.core.hexgrid import fit_hex_width, hex_map_pixel_size
 from wom.ui.camera import EDGE_MARGIN, Camera
 
 AREA = (0, 0, 1440, 1080)
+MAP_TILES = (30, 20)
 
 
 def _camera() -> Camera:
-    # Mapa "medio" (30x20) con tile base 48: 1440x960 px, entra justo a lo
-    # ancho y centrado a lo alto.
-    return Camera(AREA, (30, 20), 48)
+    base = fit_hex_width(AREA[2], AREA[3], MAP_TILES[0], MAP_TILES[1])
+    return Camera(AREA, MAP_TILES, base)
 
 
 def test_nivel_cero_encuadra_el_mapa_centrado():
     cam = _camera()
-    assert cam.tile_size == 48
-    assert cam.origin == (0, 60)  # (1080 - 960) / 2
+    pw, ph = hex_map_pixel_size(MAP_TILES[0], MAP_TILES[1], cam.tile_size)
+    assert pw <= AREA[2] and ph <= AREA[3]
+    expected = (round((AREA[2] - pw) / 2), round((AREA[3] - ph) / 2))
+    assert cam.origin == expected
     assert not cam.zoomed
 
 
 def test_zoom_in_mantiene_el_punto_bajo_el_cursor():
     cam = _camera()
+    base = cam.tile_size
     anchor = (720, 540)  # centro del área: lejos de los bordes, sin clamp
     ox, oy = cam.origin
     tile_x = (anchor[0] - ox) / cam.tile_size
@@ -28,7 +34,7 @@ def test_zoom_in_mantiene_el_punto_bajo_el_cursor():
     nx, ny = cam.origin
     assert abs((anchor[0] - nx) / cam.tile_size - tile_x) < 0.05
     assert abs((anchor[1] - ny) / cam.tile_size - tile_y) < 0.05
-    assert cam.zoomed and cam.tile_size > 48
+    assert cam.zoomed and cam.tile_size > base
 
 
 def test_zoom_no_pasa_de_los_extremos():
@@ -43,10 +49,11 @@ def test_zoom_no_pasa_de_los_extremos():
 
 def test_zoom_out_vuelve_al_encuadre_centrado():
     cam = _camera()
+    expected = cam.origin
     cam.zoom(1, (200, 200))
     cam.pan(300, 300)
     cam.zoom(-1, (700, 500))
-    assert cam.origin == (0, 60)  # nivel 0: siempre centrado
+    assert cam.origin == expected  # nivel 0: siempre centrado
 
 
 def test_el_paneo_se_clampa_a_los_bordes_del_mapa():
@@ -55,9 +62,11 @@ def test_el_paneo_se_clampa_a_los_bordes_del_mapa():
     cam.pan(-100000, -100000)  # vista hacia la esquina superior izquierda
     assert cam.origin == (0, 0)
     cam.pan(100000, 100000)
+    pw, ph = hex_map_pixel_size(MAP_TILES[0], MAP_TILES[1], cam.tile_size)
     ox, oy = cam.origin
-    assert ox == AREA[2] - 30 * cam.tile_size
-    assert oy == AREA[3] - 20 * cam.tile_size
+    assert ox == round(AREA[2] - pw)
+    assert oy == round(AREA[3] - ph)
+    assert math.isfinite(ox) and math.isfinite(oy)
 
 
 def test_edge_pan_solo_mueve_con_zoom():

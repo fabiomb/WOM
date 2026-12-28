@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import pygame
 
-from wom.ui import scale, theme
+from wom.ui import chrome, fonts, scale, theme
 
 ROW_HEIGHT = 44
 BOX_WIDTH = 560
@@ -43,8 +43,10 @@ class TroopPicker:
             for cid, _, available in rows:
                 self.amounts[cid] = min(max(0, initial.get(cid, 0)), available)
             self._enforce_cap()
-        self.font = pygame.font.SysFont(None, 30)
-        self.small_font = pygame.font.SysFont(None, 22)
+        self.title_font = fonts.display(22, bold=True)
+        self.font = fonts.ui(20, bold=True)
+        self.small_font = fonts.ui(17, bold=False)
+        self.btn_font = fonts.ui(17, bold=True)
         self._buttons: dict[str, pygame.Rect] = {}
 
     @property
@@ -116,62 +118,77 @@ class TroopPicker:
         overlay.fill(theme.GAMEOVER_BG)
         surface.blit(overlay, (0, 0))
 
-        box = pygame.Rect(0, 0, BOX_WIDTH, 176 + len(self.rows) * ROW_HEIGHT)
+        box = pygame.Rect(0, 0, BOX_WIDTH, 198 + len(self.rows) * ROW_HEIGHT)
         box.center = surface.get_rect().center
-        pygame.draw.rect(surface, theme.SIDEBAR_BG, box, border_radius=8)
-        pygame.draw.rect(surface, theme.SELECTION, box, 2, border_radius=8)
+        chrome.draw_panel(
+            surface, box,
+            bg=(16, 17, 22, 244),
+            border=theme.BORDER_IRON,
+            accent=theme.BORDER_BRONZE,
+            radius=10,
+            rivets=True,
+        )
         self._buttons = {}
         mouse = scale.mouse_pos()
 
-        title = self.font.render(self.title, True, theme.TEXT)
-        surface.blit(title, title.get_rect(midtop=(box.centerx, box.y + 16)))
+        chrome.draw_text_shadow(
+            surface, self.title, self.title_font,
+            (box.centerx, box.y + 30), theme.GOLD_BRIGHT, center=True,
+        )
         subtitle = self.small_font.render(self.subtitle, True, theme.TEXT_DIM)
-        surface.blit(subtitle, subtitle.get_rect(midtop=(box.centerx, box.y + 46)))
+        surface.blit(subtitle, subtitle.get_rect(midtop=(box.centerx, box.y + 52)))
+        chrome.draw_divider(surface, box.x + 28, box.right - 28, box.y + 78)
 
-        y = box.y + 74
-        for cid, label, available in self.rows:
-            name = self.small_font.render(f"{label} ({available})", True, theme.TEXT)
-            surface.blit(name, (box.x + 28, y + 8))
-            plus = pygame.Rect(box.right - 64, y + 2, 36, 30)
-            minus = pygame.Rect(box.right - 188, y + 2, 36, 30)
-            for key, rect, sign in ((f"minus:{cid}", minus, "-"), (f"plus:{cid}", plus, "+")):
-                over = rect.collidepoint(mouse)
+        y = box.y + 92
+        for i, (cid, label, available) in enumerate(self.rows):
+            if i % 2:
                 pygame.draw.rect(
-                    surface, (70, 78, 86) if over else (50, 56, 62), rect,
-                    border_radius=6,
+                    surface, (24, 26, 33),
+                    pygame.Rect(box.x + 20, y - 3, box.width - 40, ROW_HEIGHT - 4),
+                    border_radius=5,
                 )
-                glyph = self.font.render(sign, True, theme.TEXT)
-                surface.blit(glyph, glyph.get_rect(center=rect.center))
+            name = self.font.render(f"{label} ({available})", True, theme.TEXT)
+            surface.blit(name, (box.x + 28, y + 6))
+            plus = pygame.Rect(box.right - 64, y + 2, 36, 32)
+            minus = pygame.Rect(box.right - 188, y + 2, 36, 32)
+            for key, rect, sign in ((f"minus:{cid}", minus, "-"), (f"plus:{cid}", plus, "+")):
+                chrome.draw_button(
+                    surface, rect, sign, self.font, hovered=rect.collidepoint(mouse)
+                )
                 self._buttons[key] = rect
-            count = self.font.render(str(self.amounts[cid]), True, theme.SELECTION)
             mid_x = (minus.right + plus.left) // 2
-            surface.blit(count, count.get_rect(center=(mid_x, minus.centery)))
+            chrome.draw_text_shadow(
+                surface, str(self.amounts[cid]), self.font,
+                (mid_x, minus.centery), theme.GOLD_BRIGHT, center=True,
+            )
             y += ROW_HEIGHT
 
         # Atajos Todo / Nada y total elegido.
-        y += 4
-        for key, label, x in (("all", "Todo (T)", box.x + 28), ("none", "Nada", box.x + 138)):
-            rect = pygame.Rect(x, y, 100, 28)
-            over = rect.collidepoint(mouse)
-            pygame.draw.rect(
-                surface, (70, 78, 86) if over else (50, 56, 62), rect, border_radius=6
+        y += 6
+        for key, label, x in (("all", "Todo (T)", box.x + 28), ("none", "Nada", box.x + 140)):
+            rect = pygame.Rect(x, y, 102, 30)
+            chrome.draw_button(
+                surface, rect, label, self.btn_font, hovered=rect.collidepoint(mouse)
             )
-            text = self.small_font.render(label, True, theme.TEXT)
-            surface.blit(text, text.get_rect(center=rect.center))
             self._buttons[key] = rect
-        total = self.small_font.render(
-            f"Elegidas: {self.total} / {self.cap}", True, theme.TEXT
+        total_color = theme.GOLD_BRIGHT if self.total > 0 else theme.TEXT_DIM
+        chrome.draw_text_shadow(
+            surface, f"Elegidas: {self.total} / {self.cap}", self.font,
+            (box.right - 28, y + 15), total_color, midright=True,
         )
-        surface.blit(total, total.get_rect(midright=(box.right - 28, y + 14)))
 
-        yes = pygame.Rect(box.x + 28, box.bottom - 52, 220, 38)
-        no = pygame.Rect(box.right - 248, box.bottom - 52, 220, 38)
-        for key, rect, label, base, hover in (
-            ("accept", yes, self.accept_label, theme.BUTTON_BG, theme.BUTTON_BG_OVER),
-            ("cancel", no, "Cancelar (N)", (50, 56, 62), (70, 78, 86)),
-        ):
-            color = hover if rect.collidepoint(mouse) else base
-            pygame.draw.rect(surface, color, rect, border_radius=6)
-            text = self.font.render(label, True, theme.TEXT)
-            surface.blit(text, text.get_rect(center=rect.center))
-            self._buttons[key] = rect
+        chrome.draw_divider(surface, box.x + 28, box.right - 28, box.bottom - 64)
+        yes = pygame.Rect(box.x + 28, box.bottom - 52, 232, 38)
+        no = pygame.Rect(box.right - 260, box.bottom - 52, 232, 38)
+        chrome.draw_button(
+            surface, yes, self.accept_label, self.btn_font,
+            hovered=yes.collidepoint(mouse),
+            primary=True,
+            disabled=(self.total <= 0),
+        )
+        chrome.draw_button(
+            surface, no, "Cancelar (N)", self.btn_font,
+            hovered=no.collidepoint(mouse),
+        )
+        self._buttons["accept"] = yes
+        self._buttons["cancel"] = no

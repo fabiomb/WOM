@@ -1,33 +1,81 @@
-"""Dibujo del mapa: terreno, forts/towns, ejércitos, cruces, paths y selección."""
+"""Dibujo del mapa hexagonal: terreno, sitios, ejércitos, cruces, paths y selección."""
 
 from __future__ import annotations
+
+import math
 
 import pygame
 
 from wom.core.army import Army
+from wom.core.combat_preview import BattlePreview, path_turn_markers
 from wom.core.game import Game
-from wom.core.worldmap import Coord, Terrain
-from wom.ui import texture, theme
+from wom.core.hexgrid import (
+    hex_map_pixel_size,
+    hex_neighbor,
+    hex_radius,
+    hex_to_pixel,
+    hex_vertices,
+    hex_world_pos,
+    pixel_to_hex,
+    world_to_pixel,
+)
+from wom.core.worldmap import BRIDGE_TERRAINS, Coord, Terrain
+from wom.ui import chrome, fonts, texture, theme
 from wom.ui.animation import loop_frame
 from wom.ui.assets import Assets, has_unit_animation, load_image, unit_frames
 from wom.ui.camera import Camera
 from wom.ui.pathline import arrow_head, smooth_path, trim_tail
-from wom.ui.tiling import (
-    WATERLIKE,
-    dry_corners,
-    dry_edges,
-    ink_group,
-    water_corners,
-    water_tile,
+from wom.ui.tiling import WATERLIKE, dry_edges, ink_group, water_edges
+from wom.ui.vfx import (
+    VfxSystem,
+    brazier_flicker,
+    flag_wave_offset,
+    unit_idle_bob,
+    water_shimmer_phase,
 )
+
+# Las 3 aristas "hacia adelante" de cada hex (índices en HEX_DIRS): recorren
+# cada arista compartida del mapa exactamente una vez.
+_FORWARD_EDGES: tuple[tuple[int, str], ...] = ((0, "e"), (5, "se"), (4, "sw"))
+
+# Colores de la micro-barra de composición por clase bajo cada ejército.
+CLASS_BAR_COLORS: dict[str, tuple[int, int, int]] = {
+    "soldado": (185, 194, 210),
+    "caballero": (226, 86, 62),
+    "arquero": (92, 198, 118),
+    "partisano": (214, 152, 68),
+}
+_CLASS_BAR_ORDER: tuple[str, ...] = ("soldado", "caballero", "arquero", "partisano")
+
+# Colores por nivel de previsión de combate (badge táctico al apuntar a un rival).
+_PREVIEW_TIER_COLORS: dict[str, tuple[int, int, int]] = {
+    "win": (95, 224, 130),
+    "advantage": (148, 220, 120),
+    "even": (242, 202, 92),
+    "risky": (235, 138, 66),
+    "danger": (226, 72, 66),
+}
+
+_TERRAIN_LABELS: dict[str, str] = {
+    "plains": "Llanura",
+    "forest": "Bosque",
+    "forest_light": "Bosque ralo",
+    "mountain": "Montaña",
+    "mountain_light": "Colina",
+    "marsh": "Pantano",
+    "water": "Agua",
+    "bridge": "Puente",
+    "bridge_v": "Puente",
+}
 
 
 class MapRenderer:
-    """Convierte coordenadas de tile a pantalla y dibuja el estado del juego.
+    """Convierte coordenadas hexagonales (odd-r pointy-top) a pantalla y dibuja
+    el estado del juego.
 
-    La cámara (zoom con la rueda + paneo por bordes) decide tile_size y
-    origin; los assets y la fuente de contadores se cachean por nivel de
-    zoom (se escalan una sola vez la primera vez que se usa cada nivel).
+    La cámara (zoom con la rueda + paneo por bordes) decide `tile_size` (=
+    `hex_w`, ancho horizontal del hex) y `origin`; los assets y la fuente de
+    contadores se cachean por nivel de zoom.
     """
 
     def __init__(self, game: Game, assets: Assets, area: pygame.Rect):
@@ -40,78 +88,85 @@ class MapRenderer:
         )
         self._assets_by_size: dict[int, Assets] = {assets.tile_size: assets}
         self._fonts_by_size: dict[int, pygame.font.Font] = {}
-        # Caches del estilo vintage (se rellenan perezosamente):
-        #  - overlays de borde compuestos (terreno+lado+zoom),
-        #  - papel y viñeta por tamaño de área.
+        # Caches del estilo vintage y la grilla hexagonal (por zoom / tamaño):
         self._edge_overlays: dict[tuple[Terrain, str, int], pygame.Surface] = {}
+        self._grid_outline_cache: dict[int, pygame.Surface] = {}
         self._paper_cache: dict[tuple[int, int], pygame.Surface | None] = {}
         self._vignette_cache: dict[tuple[int, int], pygame.Surface] = {}
         self._compass_cache: dict[int, pygame.Surface] = {}
         self._ink_overlay_cache: dict[tuple[int, int], pygame.Surface] = {}
+        self._ambient_overlay_cache: dict[tuple[int, int], pygame.Surface] = {}
+        self._vfx_overlay_cache: dict[tuple[int, int], pygame.Surface] = {}
+        self._shadow_cache: dict[tuple[int, int], pygame.Surface] = {}
+        self._shake_offset: tuple[int, int] = (0, 0)
         self._paper_src = load_image("paper")
         self._compass_src = load_image("compass")
-        # El terreno no cambia durante la partida: la variante de costa de
-        # cada tile de agua, los bordes secos y los contornos de tinta se
-        # calculan una sola vez (el editor los recalcula con refresh_terrain).
         self._world = world
         self.refresh_terrain()
 
     def refresh_terrain(self) -> None:
-        """Recalcula la variante de costa de cada tile de agua (autotiling) y
-        los overlays de esquina. Cubre agua y puentes por igual: el puente se
-        dibuja como agua autotileada con el tablón (transparente) encima, así
-        la orilla sigue por debajo sin cortes.
+        """Recalcula las costas de agua/puentes, los bordes de terreno seco y
+        los contornos de tinta.
 
-        En la partida el terreno es fijo y esto corre una vez; el editor lo
-        invoca tras cada pincelada para que la costa se re-autotile en vivo.
+        En la partida el terreno es fijo y corre una sola vez; el editor lo
+        invoca tras cada pincelada para re-autotilear en vivo.
         """
         world = self._world
-        self._water_tiles = {}
-        self._water_corners = {}
+        self._water_tiles: dict[Coord, frozenset[str]] = {}
         self._dry_edges: dict[Coord, list[tuple[str, Terrain]]] = {}
         for y in range(world.height):
             for x in range(world.width):
                 if world.tiles[y][x] in WATERLIKE:
-                    self._water_tiles[(x, y)] = water_tile(world, (x, y))
-                    corners = water_corners(world, (x, y))
-                    if corners:
-                        self._water_corners[(x, y)] = corners
+                    self._water_tiles[(x, y)] = water_edges(world, (x, y))
                     continue
-                # Terreno seco: bordes (rectos + diagonales) hacia el terreno
-                # vecino dominante, para fundirlos sin cortar en cuadrado.
-                edges = dry_edges(world, (x, y)) + dry_corners(world, (x, y))
+                edges = dry_edges(world, (x, y))
                 if edges:
                     self._dry_edges[(x, y)] = edges
         self._ink_segments = self._compute_ink_segments(world)
 
     def _compute_ink_segments(self, world) -> list[list[tuple[float, float]]]:
-        """Segmentos de contorno (en coords de tile) entre grupos cartográficos
-        distintos: costas, lindes de bosque, pie de montaña, borde de pantano.
-        Cada borde compartido se quiebra en un punto medio con jitter
-        determinista para que la línea parezca dibujada a mano."""
+        """Segmentos de contorno (en coords continuas de mundo) entre grupos
+        cartográficos distintos: costas, lindes de bosque, pie de montaña,
+        borde de pantano. Cada arista compartida se emite una sola vez (ejes
+        `e`, `se`, `sw`) con un punto medio levemente ondulado."""
         segments: list[list[tuple[float, float]]] = []
+        r_world = hex_radius(1.0)
         for y in range(world.height):
             for x in range(world.width):
                 group = ink_group(world.tiles[y][x])
-                if x + 1 < world.width and ink_group(world.tiles[y][x + 1]) != group:
-                    segments.append(self._ink_edge((x + 1, y), (x + 1, y + 1), axis=0))
-                if y + 1 < world.height and ink_group(world.tiles[y + 1][x]) != group:
-                    segments.append(self._ink_edge((x, y + 1), (x + 1, y + 1), axis=1))
+                wx, wy = hex_world_pos((x, y))
+                verts = hex_vertices(wx, wy, r_world)
+                for dir_idx, side in _FORWARD_EDGES:
+                    npos = hex_neighbor((x, y), side)
+                    if not world.in_bounds(npos):
+                        continue
+                    if ink_group(world.terrain_at(npos)) == group:
+                        continue
+                    p0 = verts[dir_idx]
+                    p1 = verts[(dir_idx + 1) % 6]
+                    segments.append(self._ink_edge(p0, p1, x, y, dir_idx))
         return segments
 
     @staticmethod
-    def _ink_edge(p0: Coord, p1: Coord, axis: int) -> list[tuple[float, float]]:
-        """Polilínea de 3 puntos para un borde compartido, con el medio corrido
-        perpendicular (jitter por hash → trazo ondulado, no recto)."""
-        frac = (texture.tile_hash(p0[0], p0[1], salt=5) % 1000) / 999.0
-        offset = (frac - 0.5) * 0.24  # amplitud del meandro, en tiles
-        mx = (p0[0] + p1[0]) / 2
-        my = (p0[1] + p1[1]) / 2
-        if axis == 0:  # borde vertical: corre en x
-            mid = (mx + offset, my)
-        else:  # borde horizontal: corre en y
-            mid = (mx, my + offset)
-        return [(float(p0[0]), float(p0[1])), mid, (float(p1[0]), float(p1[1]))]
+    def _ink_edge(
+        p0: tuple[float, float],
+        p1: tuple[float, float],
+        x: int,
+        y: int,
+        dir_idx: int,
+    ) -> list[tuple[float, float]]:
+        """Polilínea de 3 puntos para una arista hexagonal, con el punto medio
+        desplazado perpendicularmente por hash determinista (trazo a mano)."""
+        mx = (p0[0] + p1[0]) / 2.0
+        my = (p0[1] + p1[1]) / 2.0
+        dx = p1[0] - p0[0]
+        dy = p1[1] - p0[1]
+        length = math.hypot(dx, dy) or 1.0
+        nx, ny = -dy / length, dx / length
+        frac = (texture.tile_hash(x, y, salt=5 + dir_idx) % 1000) / 999.0
+        offset = (frac - 0.5) * 0.14  # meandro sutil en unidades de mundo
+        mid = (mx + nx * offset, my + ny * offset)
+        return [p0, mid, p1]
 
     @property
     def tile_size(self) -> int:
@@ -132,8 +187,8 @@ class MapRenderer:
     def count_font(self) -> pygame.font.Font:
         size = self.tile_size
         if size not in self._fonts_by_size:
-            self._fonts_by_size[size] = pygame.font.SysFont(
-                None, max(14, int(size * 0.55))
+            self._fonts_by_size[size] = fonts.ui(
+                max(13, int(size * 0.42)), bold=True
             )
         return self._fonts_by_size[size]
 
@@ -143,39 +198,55 @@ class MapRenderer:
             return False
         return self.camera.zoom(direction, anchor)
 
-    # --- coordenadas ------------------------------------------------------
+    def center_on(self, pos: Coord) -> None:
+        """Centra la cámara sobre el hex `pos` (con efecto cuando hay zoom)."""
+        self.camera.center_on(pos)
 
-    def tile_rect(self, pos: Coord) -> pygame.Rect:
-        x, y = pos
-        ts = self.tile_size
-        return pygame.Rect(self.origin[0] + x * ts, self.origin[1] + y * ts, ts, ts)
+    # --- coordenadas --------------------------------------------------------
 
     def tile_center(self, pos: Coord) -> tuple[int, int]:
-        return self.tile_rect(pos).center
+        """Centro en píxeles de pantalla del hex `pos`."""
+        px, py = hex_to_pixel(pos, self.origin, self.tile_size)
+        sx, sy = self._shake_offset
+        return (round(px) + sx, round(py) + sy)
 
-    def _tile_point(self, tx: float, ty: float) -> tuple[int, int]:
-        """Punto de pantalla de una coordenada de tile fraccionaria (esquinas
-        de tile, para los contornos de tinta)."""
+    def world_point(self, wx: float, wy: float) -> tuple[int, int]:
+        """Proyecta una posición continua de mundo `(wx, wy)` a píxeles."""
+        px, py = world_to_pixel(wx, wy, self.origin, self.tile_size)
+        sx, sy = self._shake_offset
+        return (round(px) + sx, round(py) + sy)
+
+    def tile_rect(self, pos: Coord) -> pygame.Rect:
+        """Rectángulo cuadrado `(tile_size, tile_size)` centrado en el hex."""
+        cx, cy = self.tile_center(pos)
         ts = self.tile_size
-        return (round(self.origin[0] + tx * ts), round(self.origin[1] + ty * ts))
+        return pygame.Rect(cx - ts // 2, cy - ts // 2, ts, ts)
+
+    def hex_poly(self, pos: Coord, inset: float = 0.0) -> list[tuple[int, int]]:
+        """Los 6 vértices en pantalla del hex `pos` (con recorte `inset` opcional)."""
+        cx, cy = hex_to_pixel(pos, self.origin, self.tile_size)
+        sx, sy = self._shake_offset
+        cx += sx
+        cy += sy
+        radius = max(2.0, hex_radius(self.tile_size) - inset)
+        return [(round(x), round(y)) for x, y in hex_vertices(cx, cy, radius)]
 
     def screen_to_tile(self, point: tuple[int, int], game: Game) -> Coord | None:
+        """Hex `(col, row)` bajo el píxel `point`, o None si está fuera del mapa."""
         if not self.area.collidepoint(point):
-            return None  # con zoom, un punto del HUD podría mapear a un tile
-        ts = self.tile_size
-        x = (point[0] - self.origin[0]) // ts
-        y = (point[1] - self.origin[1]) // ts
-        return (x, y) if game.world.in_bounds((x, y)) else None
+            return None  # con zoom, un punto del HUD podría mapear a un hex
+        coord = pixel_to_hex(point[0], point[1], self.origin, self.tile_size)
+        return coord if game.world.in_bounds(coord) else None
 
     def visible_tiles(self, game: Game) -> tuple[range, range]:
-        """Rangos de tiles que caen dentro del área visible (con zoom el
-        mapa excede el área y no tiene sentido dibujar el resto)."""
+        """Rangos ajustados de columnas y filas hexagonales visibles en `area`."""
         ts = self.tile_size
         ox, oy = self.origin
-        x0 = max(0, (self.area.left - ox) // ts)
-        y0 = max(0, (self.area.top - oy) // ts)
-        x1 = min(game.world.width, (self.area.right - ox) // ts + 1)
-        y1 = min(game.world.height, (self.area.bottom - oy) // ts + 1)
+        row_step = 1.5 * hex_radius(ts)
+        x0 = max(0, math.floor((self.area.left - ox) / ts) - 1)
+        x1 = min(game.world.width, math.ceil((self.area.right - ox) / ts) + 1)
+        y0 = max(0, math.floor((self.area.top - oy) / row_step) - 1)
+        y1 = min(game.world.height, math.ceil((self.area.bottom - oy) / row_step) + 1)
         return range(x0, x1), range(y0, y1)
 
     # --- dibujo -------------------------------------------------------------
@@ -190,61 +261,196 @@ class MapRenderer:
         pending_creations: set[Coord] = frozenset(),
         hide_armies: bool = False,
         hide_new_crosses: bool = False,
+        anim_time: float = 0.0,
+        vfx: VfxSystem | None = None,
+        hover_tile: Coord | None = None,
+        combat_preview: BattlePreview | None = None,
+        preview_target: Coord | None = None,
     ) -> None:
         """Dibuja el estado del juego. Con `hide_armies` omite los ejércitos:
         durante la animación de fin de turno los dibuja GameScreen en sus
         posiciones interpoladas (draw_army_at). Con `hide_new_crosses` omite
         las cruces del turno recién jugado: la animación de batalla todavía
         no reveló esas muertes."""
-        self._draw_terrain(surface, game)
-        self._draw_vintage(surface, game)
-        self._draw_sites(surface, game)
-        self._draw_crosses(surface, game, hide_new=hide_new_crosses)
-        self._draw_paths(surface, game, selected_id, pending_paths)
-        if not hide_armies:
-            for army in game.armies:
-                self._draw_army(surface, game, army, selected=army.id == selected_id)
-        if selected_fort is not None:
-            pygame.draw.rect(surface, theme.SELECTION, self.tile_rect(selected_fort), 3)
-        for pos in pending_creations:
-            marker = self.count_font.render("+", True, theme.SELECTION)
-            rect = self.tile_rect(pos)
-            surface.blit(marker, (rect.x + 3, rect.bottom - marker.get_height()))
+        self._shake_offset = vfx.shake.offset() if vfx is not None else (0, 0)
+        try:
+            self._draw_terrain(surface, game, anim_time=anim_time)
+            self._draw_vintage(surface, game)
+            self._draw_sites(surface, game, anim_time=anim_time)
+            self._draw_hover(surface, game, hover_tile)
+            self._draw_crosses(surface, game, hide_new=hide_new_crosses)
+            self._draw_paths(surface, game, selected_id, pending_paths)
+            if not hide_armies:
+                for army in game.armies:
+                    self._draw_army(
+                        surface,
+                        game,
+                        army,
+                        selected=army.id == selected_id,
+                        anim_time=anim_time,
+                    )
+            self._draw_path_markers(surface, game, selected_id, pending_paths)
+            if selected_fort is not None:
+                pygame.draw.polygon(
+                    surface, theme.SELECTION, self.hex_poly(selected_fort, inset=1.5), 3
+                )
+            for pos in pending_creations:
+                marker = self.count_font.render("+", True, theme.SELECTION)
+                rect = self.tile_rect(pos)
+                surface.blit(marker, (rect.x + 3, rect.bottom - marker.get_height()))
+            if combat_preview is not None and preview_target is not None:
+                self._draw_combat_preview(surface, game, combat_preview, preview_target)
+        finally:
+            self._shake_offset = (0, 0)
 
-    def _draw_terrain(self, surface: pygame.Surface, game: Game) -> None:
-        assets = self.assets  # una sola resolución del nivel de zoom
+    def _ambient_overlay(self) -> pygame.Surface:
+        """Overlay reutilizable con canal alfa para efectos ambientales livianos
+        (reflejos de agua, bruma de pantano, braseros y resaltado de hover)."""
+        key = (self.area.width, self.area.height)
+        surf = self._ambient_overlay_cache.get(key)
+        if surf is None:
+            surf = pygame.Surface(key, pygame.SRCALPHA)
+            self._ambient_overlay_cache[key] = surf
+        else:
+            surf.fill((0, 0, 0, 0))
+        return surf
+
+    def _vfx_overlay(self, size: tuple[int, int]) -> pygame.Surface:
+        """Overlay reutilizable para partículas translúcidas sin asignar por frame."""
+        surf = self._vfx_overlay_cache.get(size)
+        if surf is None:
+            surf = pygame.Surface(size, pygame.SRCALPHA)
+            self._vfx_overlay_cache[size] = surf
+        else:
+            surf.fill((0, 0, 0, 0))
+        return surf
+
+    def _draw_terrain(
+        self, surface: pygame.Surface, game: Game, *, anim_time: float = 0.0
+    ) -> None:
+        assets = self.assets
+        ts = self.tile_size
+        grid_outline = self._hex_grid_outline()
+        half_w = assets.hex_surf_w // 2
+        half_h = assets.hex_surf_h // 2
         xs, ys = self.visible_tiles(game)
+        water_styles = assets.terrain_styles[Terrain.WATER]
+        ox, oy = self.area.topleft
+        ambient: pygame.Surface | None = None
+        shimmer_ok = ts >= 24
+        glint_w = max(1, ts // 36)
+
         for y in ys:
             for x in xs:
-                rect = self.tile_rect((x, y))
+                cx, cy = self.tile_center((x, y))
+                blit_pos = (cx - half_w, cy - half_h)
                 terrain = game.world.tiles[y][x]
-                variant = self._water_tiles.get((x, y))
-                if variant is None:  # terreno seco (pradera/bosque/montaña)
+                land_sides = self._water_tiles.get((x, y))
+                if land_sides is None:  # hex seco
                     styles = assets.terrain_styles[terrain]
                     idx = texture.style_index(x, y, len(styles))
-                    surface.blit(styles[idx], rect)
+                    surface.blit(styles[idx], blit_pos)
                     for side, neighbor in self._dry_edges.get((x, y), ()):
-                        surface.blit(self._edge_overlay(neighbor, side), rect)
-                    continue
-                surface.blit(assets.water[variant], rect)  # agua autotileada
-                for corner in self._water_corners.get((x, y), ()):
-                    surface.blit(assets.water_corners[corner], rect)
-                if terrain is Terrain.BRIDGE_H or terrain is Terrain.BRIDGE_V:
-                    surface.blit(assets.terrain[terrain], rect)  # tablón encima
+                        surface.blit(self._edge_overlay(neighbor, side), blit_pos)
+                    if terrain is Terrain.MARSH and ts >= 18:
+                        if ambient is None:
+                            ambient = self._ambient_overlay()
+                        lx = cx - ox
+                        ly = cy - oy
+                        drift = math.sin(anim_time * 0.72 + x * 1.13 + y * 0.87) * (ts * 0.11)
+                        mw = max(10, int(ts * 0.62))
+                        mh = max(4, int(ts * 0.22))
+                        mist_rect = pygame.Rect(
+                            round(lx + drift - mw / 2),
+                            round(ly + ts * 0.06 - mh / 2),
+                            mw,
+                            mh,
+                        )
+                        pygame.draw.ellipse(ambient, (155, 195, 185, 26), mist_rect)
+                        mw2 = max(8, int(ts * 0.42))
+                        mh2 = max(3, int(ts * 0.15))
+                        mist_rect2 = pygame.Rect(
+                            round(lx - drift * 0.7 - mw2 / 2),
+                            round(ly - ts * 0.10 - mh2 / 2),
+                            mw2,
+                            mh2,
+                        )
+                        pygame.draw.ellipse(ambient, (155, 195, 185, 18), mist_rect2)
+                else:  # agua o puente
+                    widx = texture.style_index(x, y, len(water_styles))
+                    surface.blit(water_styles[widx], blit_pos)
+                    for side in land_sides:
+                        surface.blit(assets.water_shore_overlays[side], blit_pos)
+                    if shimmer_ok:
+                        if ambient is None:
+                            ambient = self._ambient_overlay()
+                        lx = cx - ox
+                        ly = cy - oy
+                        p = water_shimmer_phase(x, y, anim_time)
+                        shift = (p - 0.5) * ts * 0.22
+                        alpha1 = int(26 + 52 * p)
+                        x1 = round(lx - ts * 0.20 + shift)
+                        y1 = round(ly - ts * 0.10)
+                        len1 = max(4, round(ts * 0.24))
+                        pygame.draw.lines(
+                            ambient,
+                            (175, 210, 235, alpha1),
+                            False,
+                            [(x1, y1 + 1), (x1 + len1 // 2, y1 - 1), (x1 + len1, y1)],
+                            glint_w,
+                        )
+                        p2 = 1.0 - p
+                        alpha2 = int(22 + 44 * p2)
+                        x2 = round(lx - ts * 0.04 - shift * 0.8)
+                        y2 = round(ly + ts * 0.12)
+                        len2 = max(3, round(ts * 0.18))
+                        pygame.draw.lines(
+                            ambient,
+                            (175, 210, 235, alpha2),
+                            False,
+                            [(x2, y2), (x2 + len2 // 2, y2 + 1), (x2 + len2, y2 - 1)],
+                            glint_w,
+                        )
+                    if terrain in BRIDGE_TERRAINS:
+                        surface.blit(assets.terrain[terrain], blit_pos)
+                surface.blit(grid_outline, blit_pos)
+
+        if ambient is not None:
+            surface.blit(ambient, self.area.topleft)
+
+    def _hex_grid_outline(self) -> pygame.Surface:
+        """Contorno hexagonal muy tenue (cartográfico) cacheado por zoom, para
+        leer la grilla sin ensuciar el estilo pergamino."""
+        size = self.tile_size
+        cached = self._grid_outline_cache.get(size)
+        if cached is None:
+            assets = self.assets
+            surf = pygame.Surface(
+                (assets.hex_surf_w, assets.hex_surf_h), pygame.SRCALPHA
+            )
+            verts = hex_vertices(
+                assets.hex_surf_w / 2.0, assets.hex_surf_h / 2.0, assets.hex_radius
+            )
+            pygame.draw.polygon(surf, (18, 22, 28, 38), verts, 1)
+            self._grid_outline_cache[size] = surf
+            cached = surf
+        return cached
 
     def _edge_overlay(self, neighbor: Terrain, side: str) -> pygame.Surface:
         """Textura del terreno vecino recortada por la máscara del lado `side`
-        (banda recta o esquina). Cacheado por (terreno, lado, zoom)."""
+        del hex. Cacheado por (terreno, lado, zoom)."""
         key = (neighbor, side, self.tile_size)
         cached = self._edge_overlays.get(key)
         if cached is None:
             assets = self.assets
-            ts = self.tile_size
-            # Sobre una superficie con alfa: la textura (opaca) del vecino y
-            # encima la máscara, que recorta el alfa a la banda del borde.
-            comp = pygame.Surface((ts, ts), pygame.SRCALPHA)
-            comp.blit(assets.terrain[neighbor], (0, 0))
-            comp.blit(assets.edge_masks[side], (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+            src = assets.terrain[neighbor]
+            comp = pygame.Surface(src.get_size(), pygame.SRCALPHA)
+            comp.blit(src, (0, 0))
+            comp.blit(
+                assets.hex_edge_masks[side],
+                (0, 0),
+                special_flags=pygame.BLEND_RGBA_MULT,
+            )
             self._edge_overlays[key] = comp
             cached = comp
         return cached
@@ -254,10 +460,15 @@ class MapRenderer:
         terreno + textura de papel + viñeta. Se pinta sobre el terreno y antes
         de sitios/ejércitos, para que esos queden nítidos por encima."""
         self._draw_ink_contours(surface)
-        ts = self.tile_size
         world = self._world
+        map_px_w, map_px_h = hex_map_pixel_size(
+            world.width, world.height, self.tile_size
+        )
         map_rect = pygame.Rect(
-            self.origin[0], self.origin[1], world.width * ts, world.height * ts
+            self.origin[0],
+            self.origin[1],
+            math.ceil(map_px_w),
+            math.ceil(map_px_h),
         ).clip(self.area)
         if map_rect.width <= 0 or map_rect.height <= 0:
             return
@@ -275,9 +486,14 @@ class MapRenderer:
         vientos (ambos reemplazables por arte propio vía theme/compass.png)."""
         if theme.MAP_FRAME:
             inset = max(3, self.tile_size // 12)
-            pygame.draw.rect(surface, theme.INK, map_rect.inflate(-2 * inset, -2 * inset), 2)
             pygame.draw.rect(
-                surface, theme.INK, map_rect.inflate(-2 * inset - 6, -2 * inset - 6), 1
+                surface, theme.BORDER_IRON, map_rect.inflate(-2 * inset, -2 * inset), 2
+            )
+            pygame.draw.rect(
+                surface,
+                theme.BORDER_BRONZE,
+                map_rect.inflate(-2 * inset - 6, -2 * inset - 6),
+                1,
             )
         if self._compass_src is not None:
             size = int(min(map_rect.width, map_rect.height) * theme.COMPASS_SIZE_FRAC)
@@ -285,10 +501,10 @@ class MapRenderer:
             compass = self._compass_cache.get(size)
             if compass is None:
                 compass = pygame.transform.smoothscale(self._compass_src, (size, size))
-                compass.fill((255, 255, 255, 210), special_flags=pygame.BLEND_RGBA_MULT)
+                compass.fill((255, 255, 255, 145), special_flags=pygame.BLEND_RGBA_MULT)
                 self._compass_cache[size] = compass
-            margin = max(6, size // 6)
-            pos = (map_rect.right - size - margin, map_rect.bottom - size - margin)
+            margin = max(8, size // 6)
+            pos = (map_rect.right - size - margin, map_rect.top + margin)
             surface.blit(compass, pos)
 
     def _draw_ink_contours(self, surface: pygame.Surface) -> None:
@@ -298,21 +514,17 @@ class MapRenderer:
         width = max(1, self.tile_size // 32)
         if alpha >= 255:  # tinta plena: dibujar directo (sin overlay)
             for seg in self._ink_segments:
-                points = [self._tile_point(tx, ty) for tx, ty in seg]
+                points = [self.world_point(wx, wy) for wx, wy in seg]
                 pygame.draw.lines(surface, theme.INK, False, points, width)
             return
-        # Opacidad parcial: dibujar sobre un overlay con alfa y blittearlo una
-        # vez (los segmentos comparten vértices; pygame.draw sobreescribe, así
-        # que los cruces no se oscurecen al duplicarse).
         ox, oy = self.area.topleft
         overlay = self._ink_overlay()
         color = (*theme.INK, alpha)
         for seg in self._ink_segments:
-            points = [
-                (round(self.origin[0] + tx * self.tile_size - ox),
-                 round(self.origin[1] + ty * self.tile_size - oy))
-                for tx, ty in seg
-            ]
+            points = []
+            for wx, wy in seg:
+                px, py = self.world_point(wx, wy)
+                points.append((px - ox, py - oy))
             pygame.draw.lines(overlay, color, False, points, width)
         surface.blit(overlay, self.area.topleft)
 
@@ -360,26 +572,135 @@ class MapRenderer:
             alpha = int(max_alpha * (1 - i / margin) ** 2)
             if alpha <= 0:
                 continue
-            pygame.draw.rect(surf, (28, 20, 12, alpha), (i, i, w - 2 * i, h - 2 * i), 1)
+            pygame.draw.rect(surf, (10, 10, 14, alpha), (i, i, w - 2 * i, h - 2 * i), 1)
         self._vignette_cache[key] = surf
         return surf
 
-    def _draw_sites(self, surface: pygame.Surface, game: Game) -> None:
+    def _ground_shadow(self, width: int, height: int) -> pygame.Surface:
+        """Sombra elíptica suave bajo ejércitos y sitios (cacheada por tamaño)."""
+        w = max(6, int(width))
+        h = max(4, int(height))
+        key = (w, h)
+        cached = self._shadow_cache.get(key)
+        if cached is None:
+            surf = pygame.Surface((w, h), pygame.SRCALPHA)
+            pygame.draw.ellipse(surf, (0, 0, 0, 72), pygame.Rect(0, 0, w, h))
+            inner = pygame.Rect(w // 6, h // 5, max(2, w - w // 3), max(2, h - 2 * (h // 5)))
+            pygame.draw.ellipse(surf, (0, 0, 0, 82), inner)
+            self._shadow_cache[key] = surf
+            cached = surf
+        return cached
+
+    def _draw_count_badge(
+        self,
+        surface: pygame.Surface,
+        text_str: str,
+        anchor: tuple[int, int],
+        *,
+        align: str = "bottomright",
+        accent: tuple[int, int, int] = theme.BORDER_IRON,
+    ) -> None:
+        """Dibuja un número de tropas/reserva sobre una cápsula oscura nítida."""
+        text = self.count_font.render(text_str, True, theme.TEXT)
+        shadow = self.count_font.render(text_str, True, (0, 0, 0))
+        pad_x = 4
+        pad_y = 1
+        bw = text.get_width() + pad_x * 2
+        bh = text.get_height() + pad_y * 2
+        pill = pygame.Rect(0, 0, bw, bh)
+        if align == "topright":
+            pill.topright = anchor
+        else:
+            pill.bottomright = anchor
+        bg = pygame.Surface(pill.size, pygame.SRCALPHA)
+        pygame.draw.rect(bg, (10, 11, 16, 218), bg.get_rect(), border_radius=4)
+        surface.blit(bg, pill.topleft)
+        pygame.draw.rect(surface, accent, pill, 1, border_radius=4)
+        tx = pill.x + pad_x
+        ty = pill.y + pad_y
+        surface.blit(shadow, (tx + 1, ty + 1))
+        surface.blit(text, (tx, ty))
+
+    def _draw_sites(
+        self, surface: pygame.Surface, game: Game, *, anim_time: float = 0.0
+    ) -> None:
+        ts = self.tile_size
+        shadow = self._ground_shadow(ts * 0.74, ts * 0.24)
+        ox, oy = self.area.topleft
+        glow_overlay: pygame.Surface | None = None
         for kind, sites in (("fort", game.world.forts), ("town", game.world.towns)):
             icon = self.assets.icons[kind]
             for site in sites:
+                center = self.tile_center(site.position)
                 rect = self.tile_rect(site.position)
-                surface.blit(icon, icon.get_rect(center=rect.center))
-                pygame.draw.rect(surface, theme.player_color(site.owner), rect, 3)
+                surface.blit(
+                    shadow,
+                    shadow.get_rect(center=(center[0], center[1] + int(ts * 0.24))),
+                )
+                surface.blit(
+                    icon,
+                    icon.get_rect(center=(center[0], center[1] - int(ts * 0.04))),
+                )
+                if kind == "fort" and ts >= 20:
+                    if glow_overlay is None:
+                        glow_overlay = self._ambient_overlay()
+                    sx, sy = site.position
+                    flicker = brazier_flicker(sx, sy, anim_time)
+                    halo_r = max(4, round(ts * 0.16 * flicker))
+                    core_r = max(2, round(ts * 0.06))
+                    brazier_pts = (
+                        (center[0] - ox - round(ts * 0.16), center[1] - oy - round(ts * 0.15)),
+                        (center[0] - ox + round(ts * 0.16), center[1] - oy - round(ts * 0.13)),
+                    )
+                    for bx, by in brazier_pts:
+                        pygame.draw.circle(
+                            glow_overlay,
+                            (255, 162, 54, int(52 * flicker)),
+                            (bx, by),
+                            halo_r,
+                        )
+                        pygame.draw.circle(
+                            glow_overlay,
+                            (255, 224, 134, int(135 * flicker)),
+                            (bx, by),
+                            core_r,
+                        )
+                pygame.draw.polygon(
+                    surface,
+                    theme.player_color(site.owner),
+                    self.hex_poly(site.position, inset=1.5),
+                    3,
+                )
                 if site.has_flag:
                     flag = self.assets.icons[theme.flag_icon(site.owner)]
-                    surface.blit(flag, (rect.x + 2, rect.y + 2))
+                    fx, fy = flag_wave_offset(
+                        site.position[0], site.position[1], anim_time
+                    )
+                    surface.blit(flag, (rect.x + 2 + round(fx), rect.y + 1 + round(fy)))
                 if kind == "fort" and site.reserve_total > 0:
-                    text = self.count_font.render(str(site.reserve_total), True, theme.TEXT)
-                    shadow = self.count_font.render(str(site.reserve_total), True, (0, 0, 0))
-                    pos = (rect.right - text.get_width() - 2, rect.y + 1)
-                    surface.blit(shadow, (pos[0] + 1, pos[1] + 1))
-                    surface.blit(text, pos)
+                    self._draw_count_badge(
+                        surface,
+                        str(site.reserve_total),
+                        (rect.right - 2, rect.y + 2),
+                        align="topright",
+                        accent=theme.BORDER_BRONZE,
+                    )
+        if glow_overlay is not None:
+            surface.blit(glow_overlay, self.area.topleft)
+
+    def _draw_hover(
+        self, surface: pygame.Surface, game: Game, hover_tile: Coord | None
+    ) -> None:
+        """Resalta suavemente el hexágono bajo el cursor para respuesta táctil."""
+        if hover_tile is None or not game.world.in_bounds(hover_tile):
+            return
+        poly = self.hex_poly(hover_tile, inset=1.0)
+        ox, oy = self.area.topleft
+        local_poly = [(px - ox, py - oy) for px, py in poly]
+        overlay = self._ambient_overlay()
+        pygame.draw.polygon(overlay, (246, 216, 128, 28), local_poly)
+        pygame.draw.polygon(overlay, (246, 216, 128, 128), local_poly, 2)
+        surface.blit(overlay, self.area.topleft)
 
     def _draw_crosses(
         self, surface: pygame.Surface, game: Game, hide_new: bool = False
@@ -418,6 +739,63 @@ class MapRenderer:
             color = theme.PATH_PENDING if army_id == selected_id else theme.PATH_OTHERS
             self._draw_path(surface, army.position, path, color)
 
+    def _draw_path_markers(
+        self,
+        surface: pygame.Surface,
+        game: Game,
+        selected_id: int | None,
+        pending_paths: dict[int, list[Coord]],
+    ) -> None:
+        """Dibuja las insignias de fin de turno sobre rutas activas y pendientes
+        (después de los ejércitos para que no queden tapadas en el blanco)."""
+        for army in game.armies:
+            if army.path and army.id not in pending_paths:
+                self._draw_turn_markers(
+                    surface, army, army.path, game, active=army.id == selected_id
+                )
+        if selected_id is not None and selected_id in pending_paths:
+            army = game.army_by_id(selected_id)
+            path = pending_paths[selected_id]
+            if army is not None and path:
+                self._draw_turn_markers(surface, army, path, game, active=True)
+
+    def _draw_turn_markers(
+        self,
+        surface: pygame.Surface,
+        army: Army,
+        path: list[Coord],
+        game: Game,
+        *,
+        active: bool,
+    ) -> None:
+        """Pinta insignias compactas (`T1`, `T2`, …) en cada parada de fin de
+        turno a lo largo de la ruta trazada."""
+        markers = path_turn_markers(army, path, game.world, game.classes, game.config)
+        if not markers:
+            return
+        ts = self.tile_size
+        font_size = max(11, min(15, int(ts * 0.25)))
+        badge_font = fonts.ui(font_size, bold=True)
+        radius = max(9, min(13, int(ts * 0.21)))
+        border = theme.GOLD_BRIGHT if active else theme.BORDER_BRONZE
+        text_color = theme.GOLD_BRIGHT if active else theme.TEXT
+        bg_color = (14, 15, 22) if active else (18, 19, 25)
+        last_idx = len(markers) - 1
+
+        for idx, (coord, turn_num) in enumerate(markers):
+            cx, cy = self.tile_center(coord)
+            # En el destino final se eleva sobre el borde superior del hex para
+            # no tapar la punta de la flecha ni el sprite enemigo.
+            if idx == last_idx:
+                cy -= max(14, int(ts * 0.38))
+            label = f"T{turn_num}" if ts >= 32 else str(turn_num)
+            txt = badge_font.render(label, True, text_color)
+            r = max(radius, txt.get_width() // 2 + 4)
+            cy = max(self.area.top + r + 2, cy)
+            pygame.draw.circle(surface, bg_color, (cx, cy), r)
+            pygame.draw.circle(surface, border, (cx, cy), r, 2 if active else 1)
+            surface.blit(txt, txt.get_rect(center=(cx, cy)))
+
     def _draw_path(
         self, surface: pygame.Surface, start: Coord, path: list[Coord], color
     ) -> None:
@@ -436,14 +814,27 @@ class MapRenderer:
             pygame.draw.polygon(surface, color, head)
 
     def _draw_army(
-        self, surface: pygame.Surface, game: Game, army: Army, *, selected: bool
+        self,
+        surface: pygame.Surface,
+        game: Game,
+        army: Army,
+        *,
+        selected: bool,
+        anim_time: float = 0.0,
     ) -> None:
         dominant = max(army.composition, key=lambda c: army.composition[c])
-        rect = self.draw_army_at(
-            surface, army.owner, dominant, army.total_troops, army.position
+        self.draw_army_at(
+            surface,
+            army.owner,
+            dominant,
+            army.total_troops,
+            hex_world_pos(army.position),
+            anim_time=anim_time,
+            anim_seed=army.id,
+            selected=selected,
+            composition=army.composition,
+            idle_bob=unit_idle_bob(army.id, anim_time),
         )
-        if selected:
-            pygame.draw.rect(surface, theme.SELECTION, rect, 3)
 
     def draw_tile_rings(
         self,
@@ -452,10 +843,10 @@ class MapRenderer:
         rings: list[tuple[float, float]],
         color: tuple[int, int, int],
     ) -> None:
-        """Anillos esfumados alrededor de un tile (señala el ejército inicial).
+        """Anillos esfumados alrededor de un hex (señala el ejército inicial).
 
-        `rings` son pares (radio en tiles, opacidad 0..1), como los devuelve
-        animation.spawn_highlight_rings.
+        `rings` son pares (radio en anchos de hex, opacidad 0..1), como los
+        devuelve animation.spawn_highlight_rings.
         """
         if not rings:
             return
@@ -465,35 +856,94 @@ class MapRenderer:
         overlay = pygame.Surface((2 * extent, 2 * extent), pygame.SRCALPHA)
         for radius_tiles, opacity in rings:
             pygame.draw.circle(
-                overlay, (*color, round(255 * opacity)),
-                (extent, extent), round(radius_tiles * ts), width,
+                overlay,
+                (*color, round(255 * opacity)),
+                (extent, extent),
+                round(radius_tiles * ts),
+                width,
             )
         surface.blit(overlay, overlay.get_rect(center=self.tile_center(pos)))
 
     def draw_clash(
-        self, surface: pygame.Surface, tile_pos: tuple[float, float], intensity: float
+        self, surface: pygame.Surface, world_pos: tuple[float, float], intensity: float
     ) -> None:
-        """Destello en el punto de contacto de una batalla (fase de choque).
+        """Destello y tajos cruzados de acero en el punto de contacto de una
+        batalla (fase de choque).
 
-        `tile_pos` admite coordenadas fraccionarias (el punto medio entre
-        ambos bandos); `intensity` 0..1 modula tamaño y opacidad.
+        `world_pos` está en espacio continuo de hexes (punto medio entre ambos
+        bandos); `intensity` 0..1 modula tamaño, opacidad y longitud del tajo.
         """
         ts = self.tile_size
-        center = (
-            round(self.origin[0] + (tile_pos[0] + 0.5) * ts),
-            round(self.origin[1] + (tile_pos[1] + 0.5) * ts),
-        )
+        center = self.world_point(world_pos[0], world_pos[1])
         radius = max(2, int(ts * (0.25 + 0.35 * intensity)))
-        overlay = pygame.Surface((radius * 2, radius * 2), pygame.SRCALPHA)
+        slash_reach = max(radius + 2, int(ts * (0.34 + 0.40 * intensity)))
+        half = slash_reach + 3
+        overlay = pygame.Surface((half * 2, half * 2), pygame.SRCALPHA)
         alpha = round(90 + 130 * intensity)
         pygame.draw.circle(
-            overlay, (*theme.CLASH_FLASH, alpha), (radius, radius), radius
+            overlay, (*theme.CLASH_FLASH, alpha), (half, half), radius
         )
         pygame.draw.circle(
-            overlay, (*theme.CLASH_CORE, min(255, alpha + 60)),
-            (radius, radius), max(2, radius // 2),
+            overlay,
+            (*theme.CLASH_CORE, min(255, alpha + 60)),
+            (half, half),
+            max(2, radius // 2),
+        )
+        # Tajos cruzados de acero brillante modulados por intensidad.
+        slash_alpha = max(0, min(255, round(130 + 125 * intensity)))
+        slash_w = max(2, ts // 18)
+        arm = max(4, round(slash_reach * (0.55 + 0.45 * intensity)))
+        diag = round(arm * 0.74)
+        steel = (242, 248, 255, slash_alpha)
+        warm = (255, 224, 148, max(0, slash_alpha - 45))
+        pygame.draw.line(
+            overlay, warm, (half - diag, half - diag), (half + diag, half + diag), slash_w + 2
+        )
+        pygame.draw.line(
+            overlay, warm, (half - diag, half + diag), (half + diag, half - diag), slash_w + 2
+        )
+        pygame.draw.line(
+            overlay, steel, (half - diag, half - diag), (half + diag, half + diag), slash_w
+        )
+        pygame.draw.line(
+            overlay, steel, (half - diag, half + diag), (half + diag, half - diag), slash_w
         )
         surface.blit(overlay, overlay.get_rect(center=center))
+
+    def _draw_composition_bar(
+        self,
+        surface: pygame.Surface,
+        composition: dict[str, int],
+        cx: int,
+        top_y: int,
+        ts: int,
+    ) -> None:
+        """Micro-barra horizontal de 4 px con marco oscuro mostrando la
+        proporción de clases del ejército."""
+        total = sum(v for v in composition.values() if v > 0)
+        if total <= 0:
+            return
+        bar_w = max(18, int(ts * 0.62))
+        bar_h = 4
+        left = cx - bar_w // 2
+        frame = pygame.Rect(left - 1, top_y - 1, bar_w + 2, bar_h + 2)
+        pygame.draw.rect(surface, (10, 11, 16), frame)
+        ordered = [c for c in _CLASS_BAR_ORDER if composition.get(c, 0) > 0]
+        ordered += [c for c in composition if c not in _CLASS_BAR_ORDER and composition[c] > 0]
+        cursor = left
+        right_end = left + bar_w
+        for idx, cid in enumerate(ordered):
+            count = composition[cid]
+            if idx == len(ordered) - 1:
+                seg_w = max(0, right_end - cursor)
+            else:
+                seg_w = max(1, round(bar_w * (count / total)))
+                seg_w = min(seg_w, max(0, right_end - cursor))
+            if seg_w <= 0:
+                continue
+            color = CLASS_BAR_COLORS.get(cid, (190, 190, 190))
+            pygame.draw.rect(surface, color, pygame.Rect(cursor, top_y, seg_w, bar_h))
+            cursor += seg_w
 
     def draw_army_at(
         self,
@@ -501,38 +951,178 @@ class MapRenderer:
         owner: int,
         class_id: str,
         troops: int,
-        tile_pos: tuple[float, float],
+        world_pos: tuple[float, float],
         *,
         moving: bool = False,
         anim_time: float = 0.0,
         anim_seed: int = 0,
         face_left: bool = False,
+        selected: bool = False,
+        composition: dict[str, int] | None = None,
+        idle_bob: float = 0.0,
     ) -> pygame.Rect:
-        """Dibuja un ejército en una posición de tile, entera o fraccionaria
-        (la animación de movimiento interpola entre tiles).
+        """Dibuja un ejército en `world_pos` (espacio continuo de hexes).
 
         Si la clase dominante tiene animación, usa la **pose** quieto y el
         **ciclo de caminata** mientras se mueve (`moving`, durante el recap de
         fin de turno); `anim_seed` desfasa el ciclo por ejército y `face_left`
-        espeja el sprite cuando marcha hacia la izquierda."""
+        espeja el sprite cuando marcha hacia la izquierda.
+        """
         ts = self.tile_size
-        rect = pygame.Rect(
-            round(self.origin[0] + tile_pos[0] * ts),
-            round(self.origin[1] + tile_pos[1] * ts),
-            ts, ts,
-        )
+        cx, cy = self.world_point(world_pos[0], world_pos[1])
+        rect = pygame.Rect(cx - ts // 2, cy - ts // 2, ts, ts)
+        shadow = self._ground_shadow(ts * 0.62, ts * 0.22)
+        surface.blit(shadow, shadow.get_rect(center=(cx, cy + int(ts * 0.24))))
         sprite = self._army_sprite(class_id, moving, anim_time, anim_seed, face_left)
-        surface.blit(sprite, sprite.get_rect(center=rect.center))
-        pygame.draw.rect(surface, theme.player_color(owner), rect, 2)
-        count = self.count_font.render(str(troops), True, theme.TEXT)
-        shadow = self.count_font.render(str(troops), True, (0, 0, 0))
-        pos = (rect.right - count.get_width() - 2, rect.bottom - count.get_height())
-        surface.blit(shadow, (pos[0] + 1, pos[1] + 1))
-        surface.blit(count, pos)
+        bob_px = 0 if moving else round(idle_bob)
+        surface.blit(sprite, sprite.get_rect(center=(cx, cy - int(ts * 0.04) - bob_px)))
+
+        # Marco hexagonal del color del dueño (y dorado si está seleccionado).
+        frame_r = max(3.0, hex_radius(ts) * 0.86)
+        frame_poly = [(round(x), round(y)) for x, y in hex_vertices(cx, cy, frame_r)]
+        pygame.draw.polygon(surface, theme.player_color(owner), frame_poly, 2)
+        if selected:
+            sel_r = max(4.0, hex_radius(ts) - 1.5)
+            sel_poly = [(round(x), round(y)) for x, y in hex_vertices(cx, cy, sel_r)]
+            pygame.draw.polygon(surface, theme.SELECTION, sel_poly, 3)
+
+        self._draw_count_badge(
+            surface,
+            str(troops),
+            (rect.right - 2, rect.bottom - 2),
+            align="bottomright",
+            accent=theme.GOLD_BRIGHT if selected else theme.player_color(owner),
+        )
+        if composition and ts >= 26:
+            self._draw_composition_bar(surface, composition, cx, rect.bottom - 1, ts)
         return rect
 
+    def _draw_combat_preview(
+        self,
+        surface: pygame.Surface,
+        game: Game,
+        preview: BattlePreview,
+        target: Coord,
+    ) -> None:
+        """Insignia flotante de previsión de combate cerca del blanco enemigo."""
+        tier_color = _PREVIEW_TIER_COLORS.get(preview.tier, theme.GOLD_BRIGHT)
+        header_font = fonts.ui(16, bold=True)
+        sub_font = fonts.ui(13, bold=False)
+
+        header_text = f"{preview.label} (×{preview.ratio:.1f})"
+        battle_cfg = game.config["batalla"]
+        mods: list[str] = []
+        if preview.defender_fort:
+            mods.append(f"Fuerte ×{battle_cfg['bonus_defensa_fort']:.1f}")
+        elif preview.defender_town:
+            mods.append(f"Pueblo ×{battle_cfg['bonus_defensa_town']:.1f}")
+        if preview.archers_ignore_fort:
+            mods.append("Arqueros ignoran muralla")
+        atk_t = _TERRAIN_LABELS.get(preview.attacker_terrain, preview.attacker_terrain)
+        def_t = _TERRAIN_LABELS.get(preview.defender_terrain, preview.defender_terrain)
+        if preview.attacker_terrain != preview.defender_terrain:
+            mods.append(f"{atk_t} → {def_t}")
+        elif not mods:
+            mods.append(f"Terreno: {def_t}")
+        sub_text = " · ".join(mods)
+
+        hw, hh = header_font.size(header_text)
+        sw, sh = sub_font.size(sub_text)
+        pad_x = 12
+        pad_y = 8
+        box_w = max(hw, sw) + pad_x * 2 + 6
+        box_h = hh + sh + pad_y * 2 + 3
+
+        tx, ty = self.tile_center(target)
+        ts = self.tile_size
+        box = pygame.Rect(0, 0, box_w, box_h)
+        box.midbottom = (tx, ty - max(18, int(ts * 0.62)))
+        bounds = self.area.inflate(-16, -16)
+        if box.top < bounds.top:
+            box.midtop = (tx, ty + max(18, int(ts * 0.62)))
+        box.clamp_ip(bounds)
+
+        chrome.draw_panel(
+            surface,
+            box,
+            border=tier_color,
+            accent=theme.BORDER_BRONZE,
+            radius=6,
+            rivets=False,
+        )
+        accent_bar = pygame.Rect(box.x + 3, box.y + 6, 3, max(4, box.h - 12))
+        pygame.draw.rect(surface, tier_color, accent_bar, border_radius=2)
+
+        text_x = box.x + pad_x + 4
+        chrome.draw_text_shadow(
+            surface, header_text, header_font, (text_x, box.y + pad_y - 1), tier_color
+        )
+        chrome.draw_text_shadow(
+            surface, sub_text, sub_font, (text_x, box.y + pad_y + hh + 2), theme.TEXT
+        )
+
+    def draw_vfx(self, surface: pygame.Surface, vfx: VfxSystem) -> None:
+        """Dibuja las partículas y textos flotantes activos de `VfxSystem`."""
+        if vfx.particles:
+            overlay = self._vfx_overlay(surface.get_size())
+            ring_span = max(20.0, self.tile_size * 0.78)
+            for p in vfx.particles:
+                alpha = p.alpha
+                if alpha <= 0:
+                    continue
+                px, py = round(p.x), round(p.y)
+                if p.kind == "ring":
+                    rad = max(2, round(p.size + p.progress * ring_span))
+                    width = max(1, round(3.0 - p.progress * 2.0))
+                    pygame.draw.circle(overlay, (*p.color, alpha), (px, py), rad, width)
+                elif p.kind == "spark":
+                    tx = round(p.x - p.vx * 0.032)
+                    ty = round(p.y - p.vy * 0.032)
+                    pygame.draw.line(
+                        overlay, (*p.color, alpha), (tx, ty), (px, py), max(1, round(p.size * 0.75))
+                    )
+                    pygame.draw.circle(
+                        overlay, (*p.color, alpha), (px, py), max(1, round(p.size * 0.55))
+                    )
+                elif p.kind == "ember":
+                    pygame.draw.circle(
+                        overlay,
+                        (*p.color, max(0, alpha // 2)),
+                        (px, py),
+                        max(2, round(p.size * 1.45)),
+                    )
+                    pygame.draw.circle(
+                        overlay, (*p.color, alpha), (px, py), max(1, round(p.size * 0.75))
+                    )
+                else:  # "dust" | "smoke"
+                    rad = max(2, round(p.size * (1.0 + 0.45 * p.progress)))
+                    pygame.draw.circle(overlay, (*p.color, alpha), (px, py), rad)
+            surface.blit(overlay, (0, 0))
+
+        if vfx.texts:
+            bold_font = fonts.ui(18, bold=True)
+            reg_font = fonts.ui(18, bold=False)
+            for txt in vfx.texts:
+                alpha = txt.alpha
+                if alpha <= 0:
+                    continue
+                font = bold_font if txt.bold else reg_font
+                rendered = font.render(txt.text, True, txt.color)
+                shadow = font.render(txt.text, True, (8, 6, 6))
+                rendered.set_alpha(alpha)
+                shadow.set_alpha(alpha)
+                pos = (round(txt.x), round(txt.current_y))
+                rect = rendered.get_rect(center=pos)
+                rect.clamp_ip(self.area.inflate(-8, -8))
+                surface.blit(shadow, (rect.x + 1, rect.y + 1))
+                surface.blit(rendered, rect)
+
     def _army_sprite(
-        self, class_id: str, moving: bool, anim_time: float, anim_seed: int,
+        self,
+        class_id: str,
+        moving: bool,
+        anim_time: float,
+        anim_seed: int,
         face_left: bool = False,
     ) -> pygame.Surface:
         """Sprite del ejército: pose/caminata si la clase anima, si no el estático."""

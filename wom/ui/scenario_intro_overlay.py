@@ -16,11 +16,10 @@ import io
 
 import pygame
 
-from wom.ui import scale, theme
+from wom.ui import chrome, fonts, scale, theme
 
-PANEL = (28, 32, 38)
-PANEL_BORDER = (90, 100, 110)
-ACCENT = (250, 220, 60)
+PANEL_BG = (14, 15, 20, 244)
+ACCENT = theme.GOLD_BRIGHT
 
 
 class ScenarioIntroOverlay:
@@ -44,9 +43,10 @@ class ScenarioIntroOverlay:
                 self.image = pygame.image.load(io.BytesIO(image_bytes))
             except (pygame.error, OSError):
                 self.image = None
-        self.title_font = pygame.font.SysFont(None, 60)
-        self.font = pygame.font.SysFont(None, 32)
-        self.small_font = pygame.font.SysFont(None, 26)
+        self.title_font = fonts.display(40, bold=True)
+        self.font = fonts.ui(23, bold=False)
+        self.small_font = fonts.ui(18, bold=False)
+        self.btn_font = fonts.display(20, bold=True)
         self._button: pygame.Rect | None = None
 
     def handle_event(self, event: pygame.event.Event) -> bool:
@@ -72,40 +72,52 @@ class ScenarioIntroOverlay:
         win = surface.get_rect()
         panel = pygame.Rect(0, 0, 1100, 820)
         panel.center = win.center
-        pygame.draw.rect(surface, PANEL, panel, border_radius=12)
-        pygame.draw.rect(surface, PANEL_BORDER, panel, 2, border_radius=12)
+        chrome.draw_panel(
+            surface, panel,
+            bg=PANEL_BG,
+            border=theme.BORDER_IRON,
+            accent=theme.BORDER_BRONZE,
+            radius=12,
+            rivets=True,
+        )
 
         inner = panel.width - 96
-        y = panel.y + 40
+        y = panel.y + 38
         if self.title:
-            title = self.title_font.render(self.title, True, ACCENT)
-            surface.blit(title, title.get_rect(midtop=(panel.centerx, y)))
-            y += title.get_height() + 24
+            r = chrome.draw_text_shadow(
+                surface, self.title, self.title_font,
+                (panel.centerx, y + self.title_font.get_height() // 2),
+                ACCENT, center=True,
+            )
+            y = r.bottom + 14
+            chrome.draw_divider(surface, panel.x + 64, panel.right - 64, y)
+            y += 20
         if self.image is not None:
-            max_w, max_h = inner, 420
+            max_w, max_h = inner, 410
             iw, ih = self.image.get_width(), self.image.get_height()
             f = min(max_w / iw, max_h / ih, 1.0)
             scaled = pygame.transform.smoothscale(
                 self.image, (round(iw * f), round(ih * f))
             )
-            surface.blit(scaled, scaled.get_rect(midtop=(panel.centerx, y)))
-            y += scaled.get_height() + 28
+            img_rect = scaled.get_rect(midtop=(panel.centerx, y))
+            frame = img_rect.inflate(10, 10)
+            pygame.draw.rect(surface, (10, 10, 14), frame, border_radius=6)
+            pygame.draw.rect(surface, theme.BORDER_BRONZE, frame, 2, border_radius=6)
+            surface.blit(scaled, img_rect)
+            y = frame.bottom + 24
         self._wrap_text(surface, self.description, panel.centerx, y, inner)
 
         btn = pygame.Rect(0, 0, 300, 56)
-        btn.center = (panel.centerx, panel.bottom - 66)
+        btn.center = (panel.centerx, panel.bottom - 68)
         over = btn.collidepoint(scale.mouse_pos())
-        pygame.draw.rect(
-            surface, theme.BUTTON_BG_OVER if over else theme.BUTTON_BG, btn,
-            border_radius=8,
+        chrome.draw_button(
+            surface, btn, "Comenzar", self.btn_font, hovered=over, primary=True
         )
-        label = self.font.render("Comenzar", True, theme.TEXT)
-        surface.blit(label, label.get_rect(center=btn.center))
         self._button = btn
         hint = self.small_font.render(
             "(clic, Enter o ESC para empezar)", True, theme.TEXT_DIM
         )
-        surface.blit(hint, hint.get_rect(midbottom=(panel.centerx, panel.bottom - 10)))
+        surface.blit(hint, hint.get_rect(midbottom=(panel.centerx, panel.bottom - 14)))
 
     def _wrap_text(self, surface, text, cx, y, max_w) -> int:
         """Dibuja `text` centrado y ajustado a `max_w`; respeta saltos de línea."""

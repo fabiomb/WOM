@@ -290,3 +290,37 @@ def test_refresh_terrain_autotila(editor):
     # Pintar agua aislada y verificar que el renderer la registró como costa.
     editor.set_terrain((3, 3), Terrain.WATER)
     assert (3, 3) in editor.renderer._water_tiles
+
+
+def test_sembrar_ejercito_cuatro_jugadores(editor):
+    editor.owner = 3
+    editor.place_army((4, 3))
+    army = editor.game.army_at((4, 3))
+    assert army is not None and army.owner == 3
+
+
+def test_puente_inteligente_y_ciclado(editor):
+    editor.set_terrain((4, 4), Terrain.WATER)
+    editor.tool = f"terrain:{Terrain.BRIDGE_H.value}"
+    pt = editor.renderer.tile_center((4, 4))
+    editor._paint_at(pt, dragging=False)
+    first = editor.game.world.terrain_at((4, 4))
+    assert first is Terrain.BRIDGE_H
+    # Segundo click sobre el puente cicla al siguiente eje.
+    editor._paint_at(pt, dragging=False)
+    assert editor.game.world.terrain_at((4, 4)) is Terrain.BRIDGE_NE
+    editor._paint_at(pt, dragging=False)
+    assert editor.game.world.terrain_at((4, 4)) is Terrain.BRIDGE_NW
+    editor._paint_at(pt, dragging=False)
+    assert editor.game.world.terrain_at((4, 4)) is Terrain.BRIDGE_H
+
+
+def test_pincel_de_siete_hexes(editor):
+    from wom.core.hexgrid import hex_disk
+
+    editor.tool = f"terrain:{Terrain.FOREST.value}"
+    editor.brush_radius = 1
+    pt = editor.renderer.tile_center((5, 5))
+    editor._paint_at(pt, dragging=False)
+    for h in hex_disk((5, 5), 1):
+        assert editor.game.world.terrain_at(h) is Terrain.FOREST

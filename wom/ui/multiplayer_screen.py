@@ -65,7 +65,7 @@ from wom.net.session import (
     Started,
 )
 from wom.net.transport import DEFAULT_PORT, Server, connect
-from wom.ui import scale, theme
+from wom.ui import chrome, fonts, scale, theme
 from wom.ui.assets import ASSETS_DIR
 from wom.ui.clipboard import clipboard_get, clipboard_put
 from wom.ui.menu_screen import (
@@ -165,9 +165,10 @@ class MultiplayerScreen:
         self.wants_internet = False  # el hub pide abrir el navegador de servidores
         self.net_start: NetGameStart | None = None
 
-        self.title_font = pygame.font.SysFont(None, 48)
-        self.font = pygame.font.SysFont(None, 30)
-        self.small_font = pygame.font.SysFont(None, 22)
+        self.title_font = fonts.display(32, bold=True)
+        self.font = fonts.display(19, bold=True)
+        self.field_font = fonts.ui(19, bold=False)
+        self.small_font = fonts.ui(17, bold=False)
         self._buttons: dict[str, pygame.Rect] = {}
         self._fields: dict[str, pygame.Rect] = {}
         self.focused: str | None = None
@@ -586,7 +587,7 @@ class MultiplayerScreen:
         self._fields.clear()
         window = surface.get_rect()
         area = self._paint_background(surface, window)
-        head_color = INK if self._on_scroll else theme.TEXT
+        head_color = INK if self._on_scroll else theme.GOLD_BRIGHT
         title = self.title_font.render("Multijugador", True, head_color)
         surface.blit(title, title.get_rect(midtop=(area.centerx, area.y)))
         content = pygame.Rect(area.x, area.y + 52, area.width, area.height - 52)
@@ -799,8 +800,8 @@ class MultiplayerScreen:
             pygame.draw.rect(surface, INK, box, width=2, border_radius=6)
             line_color, dim_color = INK, INK_DIM
         else:
-            pygame.draw.rect(surface, (24, 28, 34), box, border_radius=6)
-            pygame.draw.rect(surface, (90, 96, 104), box, width=2, border_radius=6)
+            pygame.draw.rect(surface, theme.PANEL_BG_SOLID, box, border_radius=6)
+            pygame.draw.rect(surface, theme.BORDER_IRON, box, width=2, border_radius=6)
             line_color, dim_color = theme.TEXT, theme.TEXT_DIM
         lines = self._chat_display_lines(box.width - 16)
         if not lines:
@@ -885,19 +886,13 @@ class MultiplayerScreen:
                 highlight.fill((90, 55, 20, 45))
                 surface.blit(highlight, rect.topleft)
             text = font.render(label, True, INK_HOVER if over else INK)
+            surface.blit(text, text.get_rect(center=rect.center))
         else:
-            if bordered:
-                color = theme.BUTTON_BG_OVER if over else theme.BUTTON_BG
-                pygame.draw.rect(surface, color, rect, width=2, border_radius=8)
-            elif option:
-                pygame.draw.rect(
-                    surface, (70, 78, 86) if over else (50, 56, 62), rect, border_radius=8
-                )
-            else:
-                bg = theme.BUTTON_BG_OVER if over else theme.BUTTON_BG
-                pygame.draw.rect(surface, bg, rect, border_radius=8)
-            text = font.render(label, True, theme.TEXT)
-        surface.blit(text, text.get_rect(center=rect.center))
+            chrome.draw_button(
+                surface, rect, label, font,
+                hovered=over,
+                primary=(bordered or not option),
+            )
         self._buttons[bid] = rect
         return rect.bottom + (8 if self._on_scroll else 12)
 
@@ -917,18 +912,19 @@ class MultiplayerScreen:
             )
             txt_color = INK
         else:
-            pygame.draw.rect(surface, (30, 34, 40), rect, border_radius=6)
+            pygame.draw.rect(surface, (14, 15, 20), rect, border_radius=6)
             pygame.draw.rect(
-                surface, theme.TEXT if focused else (90, 96, 104), rect, width=2, border_radius=6
+                surface, theme.GOLD_BRIGHT if focused else theme.BORDER_IRON,
+                rect, width=2, border_radius=6,
             )
             txt_color = theme.TEXT
         shown = field.value + ("_" if focused else "")
         # Valores largos (una API key pegada): se muestra la cola, que es lo
         # que se está editando, en vez de desbordar la caja.
         max_w = rect.width - 20
-        while len(shown) > 1 and self.font.size(shown)[0] > max_w:
+        while len(shown) > 1 and self.field_font.size(shown)[0] > max_w:
             shown = shown[1:]
-        text = self.font.render(shown, True, txt_color)
-        surface.blit(text, (rect.x + 10, rect.y + 3))
+        text = self.field_font.render(shown, True, txt_color)
+        surface.blit(text, (rect.x + 10, rect.y + (rect.height - text.get_height()) // 2))
         self._fields[fid] = rect
         return rect.bottom + 10

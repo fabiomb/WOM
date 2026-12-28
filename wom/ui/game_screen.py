@@ -39,8 +39,10 @@ import random
 import pygame
 
 from wom.ai.ai_player import AIPlayer, choose_personality
+from wom.core.combat_preview import BattlePreview, predict_battle
 from wom.core.config import load_ai_personalities
 from wom.core.game import Game
+from wom.core.hexgrid import are_adjacent, fit_hex_width, hex_world_pos
 from wom.core.tactical import build_tactical_battle
 from wom.core.orders import (
     CreateArmyOrder,
@@ -53,7 +55,7 @@ from wom.core.pathfind import army_terrain_costs, shortest_path
 from wom.core.victory import VictoryResult
 from wom.core.worldmap import Coord
 from wom.persistence.savegame import save_game
-from wom.ui import scale, theme
+from wom.ui import chrome, fonts, scale, theme
 from wom.ui.animation import (
     TurnAnimation,
     build_turn_animation,
@@ -67,12 +69,9 @@ from wom.ui.help_overlay import HelpOverlay
 from wom.ui.hud import Hud
 from wom.ui.renderer import MapRenderer
 from wom.ui.scenario_intro_overlay import ScenarioIntroOverlay
+from wom.ui.vfx import VfxSystem
 
 DOUBLE_CLICK_MS = 400  # ventana del doble click que fija la ruta
-
-
-def _manhattan(a: Coord, b: Coord) -> int:
-    return abs(a[0] - b[0]) + abs(a[1] - b[1])
 
 
 class GameScreen:
@@ -189,26 +188,34 @@ class GameScreen:
         self._dialog_buttons: dict[str, pygame.Rect] = {}
         # Doble click que fija la ruta: (ticks, tile) del último click de path.
         self._last_path_click: tuple[int, Coord] | None = None
-        self._last_frame_ticks = 0  # para el dt del paneo por bordes
+        self._last_frame_ticks = pygame.time.get_ticks()  # para el dt de cámara y VFX
         # Grab con el botón del medio: última posición del mouse mientras
         # se arrastra el mapa, o None si no hay arrastre en curso.
         self._grab_anchor: tuple[int, int] | None = None
+        # Motor de partículas, textos flotantes, sacudón y estado visual del mapa.
+        self.vfx = VfxSystem()
+        self._last_clash_pulse = -1
+        self._reveal_vfx_fired = False
+        self._dust_accum = 0.0
+        self._ember_accum = 0.0
+        self._hover_tile: Coord | None = None
+        self._preview_cache: tuple | None = None
 
-        # Layout sobre la resolución lógica: la app escala el canvas a la
-        # ventana real (scale.present), acá no importa el tamaño físico.
+        # Layout acoplado sobre la resolución lógica: barra superior (56 px),
+        # mapa hexagonal limpio en el centro (848 px) y barra inferior de mesa
+        # de guerra (176 px) sin solapar ningún hexágono.
         window = pygame.Rect((0, 0), theme.WINDOW_SIZE)
         map_area = pygame.Rect(
-            0, 0, window.width - theme.SIDEBAR_WIDTH, window.height
+            0,
+            theme.TOPBAR_HEIGHT,
+            window.width,
+            window.height - theme.TOPBAR_HEIGHT - theme.BOTTOMBAR_HEIGHT,
         )
-        tile_size = min(
-            map_area.width // game.world.width, map_area.height // game.world.height
+        tile_size = fit_hex_width(
+            map_area.width, map_area.height, game.world.width, game.world.height
         )
         self.renderer = MapRenderer(game, Assets(tile_size), map_area)
-        self.hud = Hud(
-            pygame.Rect(map_area.right, 0, theme.SIDEBAR_WIDTH, window.height),
-            human_id=human_id,
-            net_mode=net is not None,
-        )
+        self.hud = Hud(window, human_id=human_id, net_mode=net is not None)
 
     @property
     def game_over(self) -> bool:
@@ -347,9 +354,13 @@ class GameScreen:
             return
         if event.type == pygame.MOUSEWHEEL:
             # El zoom no toca el estado del juego: vale aún durante la
-            # animación o con la partida terminada.
+            # animación o con la partida terminada. Si el cursor cae sobre la
+            # barra superior (o en (0,0) en tests headless), se ancla al centro.
             if event.y:
-                self.renderer.zoom(event.y, scale.mouse_pos())
+                anchor = scale.mouse_pos()
+                if not self.renderer.area.collidepoint(anchor):
+                    anchor = self.renderer.area.center
+                self.renderer.zoom(event.y, anchor)
             return
         # Grab con el botón del medio: como el zoom, solo mueve la vista,
         # así que también vale durante la animación o con la partida lista.
@@ -399,10 +410,16 @@ class GameScreen:
             elif self.hud.hit_end_turn(event.pos):
                 self.end_turn()
             elif self.hud.hit_save(event.pos):
+                if self.sound is not None:
+                    self.sound.play("ui_click")
                 self.save()
             elif self.selected_fort is not None and self.hud.hit_create_army(event.pos):
+                if self.sound is not None:
+                    self.sound.play("ui_click")
                 self._toggle_creation(self.selected_fort)
             elif self.selected_id is not None and self.hud.hit_split(event.pos):
+                if self.sound is not None:
+                    self.sound.play("ui_click")
                 self._open_split()
             else:
                 self._left_click(event.pos)
@@ -413,6 +430,39 @@ class GameScreen:
             self.selected_fort = None
 
     def _left_click(self, point: tuple[int, int]) -> None:
+        if self.hud.hit_help(point):
+            if self.sound is not None:
+                self.sound.play("ui_click")
+            self.help.toggle()
+            return
+        if self.hud.hit_menu(point):
+            if self.sound is not None:
+                self.sound.play("ui_click")
+            if self.game_over or self.net_disconnected:
+                self._leave_to_menu()
+            else:
+                self.pending_quit = True
+            return
+        row_army_id = self.hud.hit_army_row(point)
+        if row_army_id is not None:
+            army = self.game.army_by_id(row_army_id)
+            if army is not None and army.owner == self.human_id:
+                self.selected_id = army.id
+                self.selected_fort = None
+                self.spawn_highlights = []
+                self._last_path_click = None
+                if self.sound is not None:
+                    self.sound.play("ui_select")
+                if self.renderer.camera.zoomed:
+                    self.renderer.center_on(army.position)
+            return
+        mm_coord = self.hud.hit_minimap(point, self.game)
+        if mm_coord is not None:
+            if self.renderer.camera.zoomed:
+                self.renderer.center_on(mm_coord)
+            return
+        if self.hud.hit_ui(point):
+            return
         tile = self.renderer.screen_to_tile(point, self.game)
         if tile is None:
             return
@@ -422,11 +472,15 @@ class GameScreen:
                 # Click en el ya seleccionado: confirma la ruta y deselecciona
                 # (permite después clickear un fuerte sin agregar waypoints).
                 self.selected_id = None
+                if self.sound is not None:
+                    self.sound.play("ui_click")
             else:
                 self.selected_id = occupant.id
                 self.selected_fort = None
                 self.spawn_highlights = []  # ya encontró su ejército
                 self._last_path_click = None
+                if self.sound is not None:
+                    self.sound.play("ui_select")
             return
         if self.selected_id is not None:
             army = self.game.army_by_id(self.selected_id)
@@ -443,6 +497,8 @@ class GameScreen:
                 # el foco (se puede clickear otra tropa sin sumar waypoints).
                 self._last_path_click = None
                 self.selected_id = None
+                if self.sound is not None:
+                    self.sound.play("ui_order")
                 return
             self._extend_path(army.id, army.position, tile)
             self._last_path_click = (now, tile)
@@ -450,6 +506,8 @@ class GameScreen:
         fort = self.game.world.fort_at(tile)
         if fort is not None and fort.owner == self.human_id:
             self.selected_fort = tile
+            if self.sound is not None:
+                self.sound.play("ui_click")
 
     def _shift_click(self, point: tuple[int, int]) -> None:
         """Shift+click: elegir ejércitos propios para fusionar."""
@@ -466,8 +524,10 @@ class GameScreen:
         if selected is None or selected.id == occupant.id:
             self.selected_id = occupant.id  # primer shift+click: selecciona
             self.selected_fort = None
+            if self.sound is not None:
+                self.sound.play("ui_select")
             return
-        if _manhattan(selected.position, occupant.position) != 1:
+        if not are_adjacent(selected.position, occupant.position):
             self._notify("Para fusionar deben estar en tiles aledaños")
             return
         max_size = self.game.config["max_army_size"]
@@ -634,6 +694,8 @@ class GameScreen:
         segment = shortest_path(self.game.world, start, target, terrain_costs)
         if segment:
             self.pending_paths[army_id] = current + segment
+            if self.sound is not None:
+                self.sound.play("ui_order")
 
     # --- guardado --------------------------------------------------------------
 
@@ -705,6 +767,8 @@ class GameScreen:
         return orders
 
     def end_turn(self) -> None:
+        if self.sound is not None:
+            self.sound.play("turn_horn")
         self.animation = None  # descarta una animación anterior si la hubiera
         self.pending_merge = None
         self.merge_picker = None
@@ -739,8 +803,18 @@ class GameScreen:
     def _finish_turn_animation(self, pre_turn: list[dict]) -> None:
         """Cierra el turno (finish_turn) y arma la animación de recap."""
         self.result = self.game.finish_turn()
+        self._start_turn_animation(pre_turn)
+
+    def _start_turn_animation(self, pre_turn: list[dict]) -> None:
+        """Inicializa la animación del recap y reinicia los disparadores VFX."""
         self.animation = build_turn_animation(self.game, pre_turn)
         self.animation_start = pygame.time.get_ticks()
+        self._last_clash_pulse = -1
+        self._reveal_vfx_fired = False
+        self._dust_accum = 0.0
+        if self.animation is None:
+            # Turno sin marcha ni batallas: mostrar igual la producción propia.
+            self._emit_production_vfx()
 
     def _involves_human(self, attacker_id: int, defender_id: int) -> bool:
         for army_id in (attacker_id, defender_id):
@@ -887,8 +961,7 @@ class GameScreen:
         resolved = self.net.consume_resolved()
         if resolved is not None:
             self.result, pre_turn = resolved
-            self.animation = build_turn_animation(self.game, pre_turn)
-            self.animation_start = pygame.time.get_ticks()
+            self._start_turn_animation(pre_turn)
             self.notice = None  # se acabó la espera
         if self.net.resynced:
             self.net.resynced = False
@@ -969,40 +1042,259 @@ class GameScreen:
 
     # --- dibujo ----------------------------------------------------------------
 
+    def _emit_fort_embers(self) -> None:
+        """Emite brasas sutiles sobre los fuertes visibles para dar vida al mapa."""
+        xs, ys = self.renderer.visible_tiles(self.game)
+        ts = self.renderer.tile_size
+        for fort in self.game.world.forts:
+            fx, fy = fort.position
+            if fx in xs and fy in ys and self.vfx.rng.random() < 0.45:
+                cx, cy = self.renderer.tile_center(fort.position)
+                self.vfx.emit_embers(cx, cy - int(ts * 0.22), count=1)
+
+    def _emit_production_vfx(self, occupied_tiles: set[Coord] = frozenset()) -> None:
+        """Textos flotantes de producción económica para los sitios del humano."""
+        for pos, amt, kind in self.game.last_production:
+            if amt <= 0:
+                continue
+            if kind == "food":
+                site = self.game.world.town_at(pos)
+                if site is None or site.owner != self.human_id:
+                    continue
+                label = f"+{amt} com"
+                color = theme.GOLD_BRIGHT
+            elif kind == "troops":
+                site = self.game.world.fort_at(pos)
+                if site is None or site.owner != self.human_id:
+                    continue
+                label = f"+{amt} trp"
+                color = (162, 206, 245)
+            else:
+                continue
+            px, py = self.renderer.tile_center(pos)
+            y_off = 30 if pos in occupied_tiles else 10
+            self.vfx.add_text(px, py - y_off, label, color, life=1.35, rise_speed=22.0)
+
+    def _emit_reveal_vfx(self) -> None:
+        """Dispara los VFX del resultado del turno al terminar la fase de choque:
+        bajas, humo de ejércitos destruidos, capturas y producción propia."""
+        offset_by_pos: dict[Coord, int] = {}
+        for pos, _owner, lost in self.game.last_casualties:
+            if lost <= 0:
+                continue
+            px, py = self.renderer.tile_center(pos)
+            step = offset_by_pos.get(pos, 0)
+            offset_by_pos[pos] = step + 1
+            self.vfx.add_text(
+                px, py - 12 - step * 18, f"-{lost}", (235, 78, 72)
+            )
+
+        if self.animation is not None:
+            for motion in self.animation.motions:
+                if not motion.alive:
+                    wx, wy = hex_world_pos(motion.waypoints[-1])
+                    px, py = self.renderer.world_point(wx, wy)
+                    self.vfx.emit_death_smoke(px, py)
+
+        captured_tiles: set[Coord] = set()
+        for pos, owner, _kind in self.game.last_captures:
+            captured_tiles.add(pos)
+            px, py = self.renderer.tile_center(pos)
+            color = theme.player_color(owner)
+            self.vfx.emit_capture_burst(px, py, color)
+            self.vfx.add_text(px, py - 18, "¡Capturado!", color)
+            if self.sound is not None:
+                self.sound.play_throttled("capture", 200)
+
+        self._emit_production_vfx(captured_tiles)
+
+    def _compute_combat_preview(
+        self, animating: bool
+    ) -> tuple[BattlePreview | None, Coord | None]:
+        """Calcula la previsión de combate si el ejército seleccionado apunta a
+        un rival (por hover o porque su ruta pendiente termina sobre él)."""
+        if self.selected_id is None or animating:
+            self._preview_cache = None
+            return (None, None)
+        attacker = self.game.army_by_id(self.selected_id)
+        if attacker is None or attacker.owner != self.human_id:
+            self._preview_cache = None
+            return (None, None)
+
+        pending = self.pending_paths.get(attacker.id, [])
+        defender = None
+        target: Coord | None = None
+        from_hover = False
+
+        if self._hover_tile is not None:
+            occ = self.game.army_at(self._hover_tile)
+            if occ is not None and occ.owner != self.human_id:
+                defender = occ
+                target = occ.position
+                from_hover = True
+
+        if defender is None and pending:
+            occ = self.game.army_at(pending[-1])
+            if occ is not None and occ.owner != self.human_id:
+                defender = occ
+                target = pending[-1]
+
+        if defender is None or target is None:
+            self._preview_cache = None
+            return (None, None)
+
+        cache_key = (
+            self.game.turn,
+            attacker.id,
+            attacker.position,
+            attacker.total_troops,
+            defender.id,
+            defender.position,
+            defender.total_troops,
+            tuple(pending),
+            target,
+            from_hover,
+        )
+        if self._preview_cache is not None and self._preview_cache[0] == cache_key:
+            return self._preview_cache[1]
+
+        if from_hover:
+            if are_adjacent(attacker.position, target):
+                attack_from = attacker.position
+            elif pending and pending[-1] == target:
+                attack_from = pending[-2] if len(pending) >= 2 else attacker.position
+            else:
+                start = pending[-1] if pending else attacker.position
+                terrain_costs = army_terrain_costs(
+                    self.game.config["costo_terreno"],
+                    attacker.composition,
+                    self.game.config.get("costo_terreno_clase"),
+                )
+                segment = shortest_path(self.game.world, start, target, terrain_costs)
+                full_path = pending + segment
+                attack_from = (
+                    full_path[-2] if len(full_path) >= 2 else attacker.position
+                )
+        else:
+            attack_from = pending[-2] if len(pending) >= 2 else attacker.position
+
+        preview = predict_battle(
+            attacker,
+            defender,
+            self.game.world,
+            self.game.classes,
+            self.game.config["batalla"],
+            attack_from=attack_from,
+        )
+        result = (preview, target)
+        self._preview_cache = (cache_key, result)
+        return result
+
     def draw(self, surface: pygame.Surface) -> None:
         # Combate táctico: ocupa toda la pantalla por encima del mapa.
         if self._tactical_battle is not None:
             self._tactical_battle.draw(surface)
             return
         surface.fill(theme.BACKGROUND)
-        self._update_camera()  # paneo por bordes, una vez por frame
+        dt = self._update_camera()  # paneo por bordes + delta de tiempo
+        self.vfx.update(dt)
+        self._ember_accum += dt
+        if self._ember_accum >= 0.45:
+            self._ember_accum %= 0.45
+            self._emit_fort_embers()
+
+        mouse = scale.mouse_pos()
+        if self.hud.hit_ui(mouse):
+            self._hover_tile = None
+        else:
+            self._hover_tile = self.renderer.screen_to_tile(mouse, self.game)
+
         animating = self.animating  # una sola lectura del reloj por frame
         elapsed = self._animation_elapsed() if animating else 0.0
+        anim_time = pygame.time.get_ticks() / 1000.0
         # Hasta que el choque de batalla revela el resultado, las cruces de
         # los muertos del turno no se muestran.
         revealed = not animating or self.animation.result_revealed(elapsed)
+        combat_preview, preview_target = self._compute_combat_preview(animating)
+
         # Con zoom el mapa excede su área: nada debe pisar el HUD.
         surface.set_clip(self.renderer.area)
         self.renderer.draw(
             surface, self.game, self.selected_id, self.pending_paths,
             self.selected_fort, self.pending_creations, hide_armies=animating,
             hide_new_crosses=not revealed,
+            anim_time=anim_time,
+            vfx=self.vfx,
+            hover_tile=self._hover_tile,
+            combat_preview=combat_preview,
+            preview_target=preview_target,
         )
         if animating:
-            for motion, pos in self.animation.positions(elapsed):
-                # `moving` activa el ciclo de caminata mientras el ejército
-                # avanza (el waypoint cambió respecto de su tile de partida);
-                # `face_left` espeja el sprite si el recorrido va hacia la izq.
-                moving = tuple(pos) != tuple(motion.waypoints[0])
-                face_left = motion.waypoints[-1][0] < motion.waypoints[0][0]
-                self.renderer.draw_army_at(
-                    surface, motion.owner, motion.class_id, motion.troops, pos,
-                    moving=moving, anim_time=elapsed, anim_seed=motion.army_id,
-                    face_left=face_left,
-                )
-            for point, intensity in self.animation.clash_effects(elapsed):
-                self.renderer.draw_clash(surface, point, intensity)
+            self._dust_accum += dt
+            emit_dust_now = self._dust_accum >= 0.12
+            if emit_dust_now:
+                self._dust_accum %= 0.12
+
+            pulse = self.animation.clash_pulse_index(elapsed)
+            if pulse >= 0 and pulse != self._last_clash_pulse:
+                self._last_clash_pulse = pulse
+                for point in self.animation.clash_points:
+                    px, py = self.renderer.world_point(point[0], point[1])
+                    self.vfx.emit_clash_sparks(px, py)
+                if self.sound is not None:
+                    self.sound.play_throttled("clash_steel", 140)
+
+            if revealed and not self._reveal_vfx_fired:
+                self._reveal_vfx_fired = True
+                self._emit_reveal_vfx()
+
+            clash_end = self.animation.move_duration + self.animation.clash_duration
+            self.renderer._shake_offset = self.vfx.shake.offset()
+            try:
+                for motion, pos in self.animation.positions(elapsed):
+                    # `moving` activa el ciclo de caminata mientras el ejército
+                    # avanza (pos difiere de su origen en espacio continuo);
+                    # `face_left` espeja el sprite si el recorrido va hacia la izq.
+                    start_w = hex_world_pos(motion.waypoints[0])
+                    end_w = hex_world_pos(motion.waypoints[-1])
+                    moving = (
+                        abs(pos[0] - start_w[0]) > 1e-4
+                        or abs(pos[1] - start_w[1]) > 1e-4
+                    )
+                    face_left = end_w[0] < start_w[0]
+                    retreat = self.animation._retreats.get(motion.army_id)
+                    actively_marching = (
+                        (motion.duration > 0.0 and elapsed < motion.duration)
+                        or (
+                            retreat is not None
+                            and revealed
+                            and elapsed < clash_end + retreat.duration
+                        )
+                    )
+                    if emit_dust_now and actively_marching:
+                        px, py = self.renderer.world_point(pos[0], pos[1])
+                        self.vfx.emit_dust(
+                            px, py + int(self.renderer.tile_size * 0.24), count=2
+                        )
+                    live = self.game.army_by_id(motion.army_id)
+                    comp = (
+                        motion.composition
+                        if not revealed or live is None
+                        else live.composition
+                    )
+                    self.renderer.draw_army_at(
+                        surface, motion.owner, motion.class_id, motion.troops, pos,
+                        moving=moving, anim_time=elapsed, anim_seed=motion.army_id,
+                        face_left=face_left, composition=comp,
+                    )
+                for point, intensity in self.animation.clash_effects(elapsed):
+                    self.renderer.draw_clash(surface, point, intensity)
+            finally:
+                self.renderer._shake_offset = (0, 0)
         elif self.animation is not None:
+            if not self._reveal_vfx_fired:
+                self._reveal_vfx_fired = True
+                self._emit_reveal_vfx()
             self.animation = None  # terminó: vuelve el dibujo normal
         if self.spawn_highlights:
             rings = spawn_highlight_rings(
@@ -1015,6 +1307,7 @@ class GameScreen:
                     )
             else:
                 self.spawn_highlights = []  # cumplió su tiempo
+        self.renderer.draw_vfx(surface, self.vfx)
         surface.set_clip(None)
         selected = (
             self.game.army_by_id(self.selected_id) if self.selected_id is not None else None
@@ -1031,6 +1324,8 @@ class GameScreen:
             surface, self.game, selected, fort,
             self.selected_fort in self.pending_creations, result, notice,
             net_panel=self._net_panel(animating),
+            renderer=self.renderer,
+            pending_paths=self.pending_paths,
         )
         if self.pending_merge is not None:
             self.merge_picker.draw(surface)
@@ -1092,14 +1387,14 @@ class GameScreen:
             return f"{runner.name}: {runner.error}"
         return None
 
-    def _update_camera(self) -> None:
+    def _update_camera(self) -> float:
         """Paneo por bordes: con el mouse pegado al borde de la ventana la
         vista se desplaza (solo tiene efecto con zoom; sin zoom el clamp de
         la cámara mantiene el mapa centrado). Se pasa la ventana entera como
         bounds para que a la derecha active el borde real de la pantalla y
-        no el límite del mapa con el HUD."""
+        no el límite del mapa con el HUD. Devuelve el `dt` del frame."""
         now = pygame.time.get_ticks()
-        dt = min((now - self._last_frame_ticks) / 1000.0, 0.1)
+        dt = min(max(0.0, (now - self._last_frame_ticks) / 1000.0), 0.1)
         self._last_frame_ticks = now
         blocked = (
             self.pending_merge is not None
@@ -1113,6 +1408,7 @@ class GameScreen:
             self.renderer.camera.edge_pan(
                 scale.mouse_pos(), dt, (0, 0, *theme.WINDOW_SIZE)
             )
+        return dt
 
     def _draw_tactical_prompt(self, surface: pygame.Surface) -> None:
         """Modal por batalla: dirigir el combate (zoom) o que lo resuelva el
@@ -1131,31 +1427,41 @@ class GameScreen:
         overlay = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
         overlay.fill(theme.GAMEOVER_BG)
         surface.blit(overlay, (0, 0))
-        box = pygame.Rect(0, 0, 520, 180)
+        box = pygame.Rect(0, 0, 540, 196)
         box.center = surface.get_rect().center
-        pygame.draw.rect(surface, theme.SIDEBAR_BG, box, border_radius=8)
-        pygame.draw.rect(surface, theme.SELECTION, box, 2, border_radius=8)
+        chrome.draw_panel(surface, box)
 
-        title = self.hud.font.render(f"¡{lugar}!", True, theme.TEXT)
-        detail = self.hud.small_font.render(
-            f"Tus tropas: {atk_n if attacker and attacker.owner == self.human_id else def_n}"
-            f"   ·   Enemigo: {def_n if attacker and attacker.owner == self.human_id else atk_n}",
-            True, theme.TEXT_DIM,
+        title_font = fonts.display(22, bold=True)
+        detail_font = fonts.ui(18, bold=False)
+        btn_font = fonts.ui(17, bold=True)
+
+        chrome.draw_text_shadow(
+            surface, f"¡{lugar}!", title_font, (box.centerx, box.y + 30),
+            theme.GOLD_BRIGHT, center=True,
         )
-        surface.blit(title, title.get_rect(midtop=(box.centerx, box.y + 16)))
-        surface.blit(detail, detail.get_rect(midtop=(box.centerx, box.y + 48)))
+        chrome.draw_divider(surface, box.x + 28, box.right - 28, box.y + 54)
+        mine = atk_n if attacker and attacker.owner == self.human_id else def_n
+        theirs = def_n if attacker and attacker.owner == self.human_id else atk_n
+        chrome.draw_text_shadow(
+            surface,
+            f"Tus tropas: {mine}   ·   Enemigo: {theirs}",
+            detail_font,
+            (box.centerx, box.y + 82),
+            theme.TEXT,
+            center=True,
+        )
 
-        yes = pygame.Rect(box.x + 30, box.bottom - 58, 210, 40)
-        no = pygame.Rect(box.right - 240, box.bottom - 58, 210, 40)
+        yes = pygame.Rect(box.x + 28, box.bottom - 62, 232, 42)
+        no = pygame.Rect(box.right - 260, box.bottom - 62, 232, 42)
         mouse = scale.mouse_pos()
-        for rect, text, base, hover in (
-            (yes, "Dirigir batalla (Z)", theme.BUTTON_BG, theme.BUTTON_BG_OVER),
-            (no, "Auto-resolver (A)", (50, 56, 62), (70, 78, 86)),
-        ):
-            color = hover if rect.collidepoint(mouse) else base
-            pygame.draw.rect(surface, color, rect, border_radius=6)
-            label = self.hud.font.render(text, True, theme.TEXT)
-            surface.blit(label, label.get_rect(center=rect.center))
+        chrome.draw_button(
+            surface, yes, "Dirigir batalla (Z)", btn_font,
+            hovered=yes.collidepoint(mouse), primary=True,
+        )
+        chrome.draw_button(
+            surface, no, "Auto-resolver (A)", btn_font,
+            hovered=no.collidepoint(mouse),
+        )
         self._dialog_buttons = {"yes": yes, "no": no}
 
     def _draw_net_battle_prompt(self, surface: pygame.Surface) -> None:
@@ -1174,44 +1480,60 @@ class GameScreen:
         overlay = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
         overlay.fill(theme.GAMEOVER_BG)
         surface.blit(overlay, (0, 0))
-        box = pygame.Rect(0, 0, 540, 180)
+        box = pygame.Rect(0, 0, 560, 196)
         box.center = surface.get_rect().center
-        pygame.draw.rect(surface, theme.SIDEBAR_BG, box, border_radius=8)
-        pygame.draw.rect(surface, theme.SELECTION, box, 2, border_radius=8)
+        chrome.draw_panel(surface, box)
         self._dialog_buttons = {}
 
+        title_font = fonts.display(22, bold=True)
+        detail_font = fonts.ui(18, bold=False)
+        btn_font = fonts.ui(17, bold=True)
+
         if not self._net_voting():
-            # Ya votó (o es espectador): espera la decisión del resto.
-            title = self.hud.font.render(f"¡{lugar}!", True, theme.TEXT)
-            wait = "Esperando la decisión de los demás…" if self.net.battle_is_participant() \
+            chrome.draw_text_shadow(
+                surface, f"¡{lugar}!", title_font, (box.centerx, box.y + 42),
+                theme.GOLD_BRIGHT, center=True,
+            )
+            chrome.draw_divider(surface, box.x + 28, box.right - 28, box.y + 68)
+            wait = (
+                "Esperando la decisión de los demás…"
+                if self.net.battle_is_participant()
                 else "Los jugadores deciden si dirigen la batalla…"
-            detail = self.hud.small_font.render(wait, True, theme.TEXT_DIM)
-            surface.blit(title, title.get_rect(midtop=(box.centerx, box.y + 28)))
-            surface.blit(detail, detail.get_rect(midtop=(box.centerx, box.y + 70)))
+            )
+            chrome.draw_text_shadow(
+                surface, wait, detail_font, (box.centerx, box.y + 108),
+                theme.TEXT_DIM, center=True,
+            )
             return
 
         atk_n = attacker.total_troops if attacker else 0
         def_n = defender.total_troops if defender else 0
         mine = atk_n if attacker and attacker.owner == self.human_id else def_n
         theirs = def_n if attacker and attacker.owner == self.human_id else atk_n
-        title = self.hud.font.render(f"¡{lugar}!", True, theme.TEXT)
-        detail = self.hud.small_font.render(
-            f"Tus tropas: {mine}   ·   Enemigo: {theirs}   ·   ambos deben aceptar",
-            True, theme.TEXT_DIM,
+        chrome.draw_text_shadow(
+            surface, f"¡{lugar}!", title_font, (box.centerx, box.y + 30),
+            theme.GOLD_BRIGHT, center=True,
         )
-        surface.blit(title, title.get_rect(midtop=(box.centerx, box.y + 16)))
-        surface.blit(detail, detail.get_rect(midtop=(box.centerx, box.y + 48)))
-        yes = pygame.Rect(box.x + 30, box.bottom - 58, 220, 40)
-        no = pygame.Rect(box.right - 250, box.bottom - 58, 220, 40)
+        chrome.draw_divider(surface, box.x + 28, box.right - 28, box.y + 54)
+        chrome.draw_text_shadow(
+            surface,
+            f"Tus tropas: {mine}   ·   Enemigo: {theirs}   ·   ambos deben aceptar",
+            detail_font,
+            (box.centerx, box.y + 82),
+            theme.TEXT,
+            center=True,
+        )
+        yes = pygame.Rect(box.x + 28, box.bottom - 62, 240, 42)
+        no = pygame.Rect(box.right - 268, box.bottom - 62, 240, 42)
         mouse = scale.mouse_pos()
-        for rect, text, base, hover in (
-            (yes, "Dirigir batalla (Z)", theme.BUTTON_BG, theme.BUTTON_BG_OVER),
-            (no, "Auto-resolver (A)", (50, 56, 62), (70, 78, 86)),
-        ):
-            color = hover if rect.collidepoint(mouse) else base
-            pygame.draw.rect(surface, color, rect, border_radius=6)
-            label = self.hud.font.render(text, True, theme.TEXT)
-            surface.blit(label, label.get_rect(center=rect.center))
+        chrome.draw_button(
+            surface, yes, "Dirigir batalla (Z)", btn_font,
+            hovered=yes.collidepoint(mouse), primary=True,
+        )
+        chrome.draw_button(
+            surface, no, "Auto-resolver (A)", btn_font,
+            hovered=no.collidepoint(mouse),
+        )
         self._dialog_buttons = {"yes": yes, "no": no}
 
     def _draw_confirm_dialog(
@@ -1222,25 +1544,33 @@ class GameScreen:
         overlay.fill(theme.GAMEOVER_BG)
         surface.blit(overlay, (0, 0))
 
-        box = pygame.Rect(0, 0, 440, 150)
+        box = pygame.Rect(0, 0, 460, 174)
         box.center = surface.get_rect().center
-        pygame.draw.rect(surface, theme.SIDEBAR_BG, box, border_radius=8)
-        pygame.draw.rect(surface, theme.SELECTION, box, 2, border_radius=8)
+        chrome.draw_panel(surface, box)
 
-        title_text = self.hud.font.render(title, True, theme.TEXT)
-        detail_text = self.hud.small_font.render(detail, True, theme.TEXT_DIM)
-        surface.blit(title_text, title_text.get_rect(midtop=(box.centerx, box.y + 18)))
-        surface.blit(detail_text, detail_text.get_rect(midtop=(box.centerx, box.y + 50)))
+        title_font = fonts.display(22, bold=True)
+        detail_font = fonts.ui(17, bold=False)
+        btn_font = fonts.ui(17, bold=True)
 
-        yes = pygame.Rect(box.x + 30, box.bottom - 56, 180, 38)
-        no = pygame.Rect(box.right - 210, box.bottom - 56, 180, 38)
+        chrome.draw_text_shadow(
+            surface, title, title_font, (box.centerx, box.y + 30),
+            theme.GOLD_BRIGHT, center=True,
+        )
+        chrome.draw_divider(surface, box.x + 28, box.right - 28, box.y + 54)
+        chrome.draw_text_shadow(
+            surface, detail, detail_font, (box.centerx, box.y + 78),
+            theme.TEXT_DIM, center=True,
+        )
+
+        yes = pygame.Rect(box.x + 28, box.bottom - 58, 190, 40)
+        no = pygame.Rect(box.right - 218, box.bottom - 58, 190, 40)
         mouse = scale.mouse_pos()
-        for rect, text, base, hover in (
-            (yes, yes_label, theme.BUTTON_BG, theme.BUTTON_BG_OVER),
-            (no, "Cancelar (N)", (50, 56, 62), (70, 78, 86)),
-        ):
-            color = hover if rect.collidepoint(mouse) else base
-            pygame.draw.rect(surface, color, rect, border_radius=6)
-            label = self.hud.font.render(text, True, theme.TEXT)
-            surface.blit(label, label.get_rect(center=rect.center))
+        chrome.draw_button(
+            surface, yes, yes_label, btn_font,
+            hovered=yes.collidepoint(mouse), danger=True,
+        )
+        chrome.draw_button(
+            surface, no, "Cancelar (N)", btn_font,
+            hovered=no.collidepoint(mouse),
+        )
         self._dialog_buttons = {"yes": yes, "no": no}
