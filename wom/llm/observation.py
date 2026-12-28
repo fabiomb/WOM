@@ -12,6 +12,7 @@ No importa pygame ni la red: solo lee el `Game`.
 from __future__ import annotations
 
 from wom.core.game import Game
+from wom.core.vision import is_army_visible, visible_hexes
 from wom.core.worldmap import NEUTRAL, Terrain, WorldMap
 
 # Símbolo de una sola letra por terreno para el mapa ASCII.
@@ -45,6 +46,7 @@ def build_observation(game: Game, player_id: int) -> dict:
     world = game.world
     me = game.players[player_id]
     enemy_ids = [p.id for p in game.players if p.id != player_id]
+    visible = visible_hexes(game, player_id) if game.fog_of_war else None
 
     my_armies = []
     enemy_armies = []
@@ -58,9 +60,10 @@ def build_observation(game: Game, player_id: int) -> dict:
                     "total": army.total_troops,
                     "xp": army.xp,
                     "food": army.food,
+                    "stance": army.stance,
                 }
             )
-        else:
+        elif is_army_visible(game, player_id, army, visible):
             enemy_armies.append(
                 {
                     "id": army.id,
@@ -111,23 +114,40 @@ def _ascii_map(game: Game, player_id: int) -> list[str]:
     pueblo propio/enemigo/neutral. El terreno se ve donde no hay entidades.
     """
     world = game.world
+    visible = visible_hexes(game, player_id) if game.fog_of_war else None
+    explored = (
+        game.explored.get(player_id, set()) | visible
+        if visible is not None
+        else None
+    )
     overlay: dict[tuple[int, int], str] = {}
     for t in world.towns:
+        if explored is not None and t.position not in explored:
+            continue
         overlay[t.position] = {"propio": "T", "enemigo": "Y", "neutral": "-"}[
             _site_owner_tag(t.owner, player_id)
         ]
     for f in world.forts:
+        if explored is not None and f.position not in explored:
+            continue
         overlay[f.position] = {"propio": "F", "enemigo": "X", "neutral": "+"}[
             _site_owner_tag(f.owner, player_id)
         ]
     for army in game.armies:
-        overlay[army.position] = "A" if army.owner == player_id else "E"
+        if army.owner == player_id:
+            overlay[army.position] = "A"
+        elif is_army_visible(game, player_id, army, visible):
+            overlay[army.position] = "E"
 
     rows = [_column_header(world.width)]
     for y in range(world.height):
         cells = []
         for x in range(world.width):
-            cells.append(overlay.get((x, y)) or _TERRAIN_GLYPH[world.terrain_at((x, y))])
+            pos = (x, y)
+            if explored is not None and pos not in explored:
+                cells.append("?")
+            else:
+                cells.append(overlay.get(pos) or _TERRAIN_GLYPH[world.terrain_at(pos)])
         indent = " " if (y & 1) else ""
         rows.append(f"{y:>2} {indent}" + " ".join(cells))
     return rows
@@ -167,7 +187,8 @@ def render_text(game: Game, player_id: int) -> str:
             comp = ", ".join(f"{n} {c}" for c, n in a["composition"].items()) or "vacío"
             lines.append(
                 f"  #{a['id']} en {tuple(a['pos'])}: {comp} "
-                f"(total {a['total']}, xp {a['xp']}, comida {a['food']})"
+                f"(total {a['total']}, xp {a['xp']}, comida {a['food']}, "
+                f"postura {a['stance']})"
             )
     else:
         lines.append("  (ninguno)")

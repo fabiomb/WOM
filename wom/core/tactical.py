@@ -39,7 +39,7 @@ from wom.core.battle import (
     _xp_deltas,
 )
 from wom.core import formations
-from wom.core.config import UnitClass
+from wom.core.config import Faction, UnitClass
 from wom.core.worldmap import WorldMap
 
 
@@ -148,6 +148,9 @@ class TacticalBattle:
         attacker_zone: tuple[float, float, float, float] | None = None,
         defender_zone: tuple[float, float, float, float] | None = None,
         rng: random.Random | None = None,
+        attacker_faction: Faction | None = None,
+        defender_faction: Faction | None = None,
+        defender_stance: str = "normal",
     ):
         self.attacker_owner = attacker_owner
         self.defender_owner = defender_owner
@@ -159,6 +162,11 @@ class TacticalBattle:
         self.defender_terrain = defender_terrain
         self.defender_in_fort = defender_in_fort
         self.defender_in_town = defender_in_town
+        self.factions: dict[int, Faction | None] = {
+            attacker_owner: attacker_faction,
+            defender_owner: defender_faction,
+        }
+        self.defender_stance = defender_stance
         self.field_w = field_w
         self.field_h = field_h
         self.walls = walls
@@ -431,25 +439,50 @@ class TacticalBattle:
         )
         bonus_terr = unit.bonus_terreno.get(terrain, 1.0)
         bonus_vs = unit.bonus_vs.get(target.class_id, 1.0)
+        atk_faction = self.factions.get(u.owner)
+        atk_fac_bonus = (
+            atk_faction.bonus_ataque_clase.get(u.class_id, 1.0)
+            if atk_faction is not None
+            else 1.0
+        )
         dps = (
             u.troops
             * unit.ataque
             * bonus_vs
             * bonus_terr
+            * atk_fac_bonus
             * self._dmg_factor.get(u.owner, 1.0)
             * self.tcfg["escala_dano"]
         )
-        # Resistencia del objetivo: defensa * terreno * fuerte/pueblo.
+        if u.owner == self.defender_owner and self.defender_stance == "ambush":
+            dps *= 1.20
+        # Resistencia del objetivo: defensa * terreno * facción * fuerte/pueblo/postura.
         tgt_unit = self.classes[target.class_id]
         tgt_terrain = (
             self.attacker_terrain if self.is_attacker(target.owner) else self.defender_terrain
         )
-        resist = max(1.0, tgt_unit.defensa) * tgt_unit.bonus_terreno.get(tgt_terrain, 1.0)
+        tgt_faction = self.factions.get(target.owner)
+        tgt_fac_bonus = (
+            tgt_faction.bonus_defensa_clase.get(target.class_id, 1.0)
+            if tgt_faction is not None
+            else 1.0
+        )
+        resist = (
+            max(1.0, tgt_unit.defensa)
+            * tgt_unit.bonus_terreno.get(tgt_terrain, 1.0)
+            * tgt_fac_bonus
+        )
         if target.owner == self.defender_owner and not unit.ignora_bonus_fort:
             if self.defender_in_fort:
                 resist *= self.cfg["bonus_defensa_fort"]
             elif self.defender_in_town:
                 resist *= self.cfg["bonus_defensa_town"]
+        if (
+            target.owner == self.defender_owner
+            and not self.defender_in_fort
+            and self.defender_stance == "entrench"
+        ):
+            resist *= 1.25
         damage = dps * base_cd / resist
 
         # Ventaja de altura para arqueros cerca de un risco.
@@ -748,6 +781,9 @@ def build_tactical_battle(
     classes: dict[str, UnitClass],
     battle_config: dict,
     rng: random.Random,
+    *,
+    attacker_faction: Faction | None = None,
+    defender_faction: Faction | None = None,
 ) -> TacticalBattle:
     """Arma una TacticalBattle a partir de los dos ejércitos del core.
 
@@ -808,6 +844,9 @@ def build_tactical_battle(
         attacker_zone=attacker_zone,
         defender_zone=defender_zone,
         rng=rng,
+        attacker_faction=attacker_faction,
+        defender_faction=defender_faction,
+        defender_stance=defender.stance,
     )
     # Factores de daño comida/XP reales de cada Army (igual que _army_power).
     battle._dmg_factor = {

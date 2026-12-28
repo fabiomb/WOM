@@ -24,6 +24,8 @@ from wom.core.config import CONFIG_DIR
 
 # Solo los archivos que afectan la simulación (ver docstring).
 _RELEVANT_FILES = ("classes.json", "game.json")
+# Archivos de balance opcionales (se incluyen siempre que existan en CONFIG_DIR).
+_OPTIONAL_FILES = ("factions.json",)
 
 
 def _normalized_bytes(path) -> bytes:
@@ -43,4 +45,11 @@ def config_fingerprint() -> str:
         digest.update(b"\0")
         digest.update(_normalized_bytes(CONFIG_DIR / name))
         digest.update(b"\0")
+    for name in _OPTIONAL_FILES:
+        path = CONFIG_DIR / name
+        if path.exists():
+            digest.update(name.encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(_normalized_bytes(path))
+            digest.update(b"\0")
     return digest.hexdigest()

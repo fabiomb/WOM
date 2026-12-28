@@ -31,12 +31,14 @@ class MatchRules:
     turn_seconds: int = 0
     max_turns: int = 50
     tactical_mode: str = TACTICAL_OFF
+    fog_of_war: bool = False
 
     def to_dict(self) -> dict:
         return {
             "turn_seconds": self.turn_seconds,
             "max_turns": self.max_turns,
             "tactical_mode": self.tactical_mode,
+            "fog_of_war": self.fog_of_war,
         }
 
     @classmethod
@@ -48,4 +50,5 @@ class MatchRules:
             turn_seconds=int(data.get("turn_seconds", 0)),
             max_turns=int(data.get("max_turns", 50)),
             tactical_mode=mode,
+            fog_of_war=bool(data.get("fog_of_war", False)),
         )

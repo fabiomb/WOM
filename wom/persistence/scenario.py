@@ -56,6 +56,7 @@ class ScenarioDoc:
     ai_level: str = "medio"
     author: str = ""
     image_bytes: bytes | None = None
+    fog_of_war: bool = False
 
     @property
     def is_scenario(self) -> bool:
@@ -79,6 +80,7 @@ def save_scenario(doc: ScenarioDoc, name: str | None = None, directory: Path | N
             "ai_level": doc.ai_level,
             "author": doc.author,
             "has_image": doc.image_bytes is not None,
+            "fog_of_war": doc.fog_of_war,
         },
         "setup": {
             "world": doc.world.to_dict(),
@@ -112,6 +114,7 @@ def load_scenario(path: Path) -> ScenarioDoc:
         ai_level=meta.get("ai_level", "medio"),
         author=meta.get("author", ""),
         image_bytes=image,
+        fog_of_war=bool(meta.get("fog_of_war", False)),
     )
 
 
@@ -129,6 +132,7 @@ def scenario_info(path: Path) -> dict:
         "victory_mode": meta.get("victory_mode", "total"),
         "ai_level": meta.get("ai_level", "medio"),
         "has_image": meta.get("has_image", False),
+        "fog_of_war": bool(meta.get("fog_of_war", False)),
     }
 
 
@@ -153,6 +157,7 @@ def build_game(
     *,
     players: list[Player] | None = None,
     victory_mode: VictoryMode | None = None,
+    fog_of_war: bool | None = None,
 ) -> Game:
     """Arranca una partida turno-0 desde el documento.
 
@@ -165,6 +170,7 @@ def build_game(
         players if players is not None else doc.players,
         doc.army_specs,
         victory_mode if victory_mode is not None else doc.victory_mode,
+        fog_of_war=doc.fog_of_war if fog_of_war is None else fog_of_war,
     )
 
 

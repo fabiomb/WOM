@@ -75,10 +75,20 @@ class TransferTroopsOrder:
     composition: tuple[tuple[str, int], ...]
 
 
+@dataclass(frozen=True)
+class SetStanceOrder:
+    """Asigna una postura táctica a un ejército (`normal`, `entrench`,
+    `forced_march`, `ambush`)."""
+
+    army_id: int
+    stance: str
+
+
 Order = (
     MoveOrder
     | CreateArmyOrder
     | MergeArmyOrder
     | SplitArmyOrder
     | TransferTroopsOrder
+    | SetStanceOrder
 )

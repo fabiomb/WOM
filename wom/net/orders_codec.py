@@ -13,6 +13,7 @@ from wom.core.orders import (
     MergeArmyOrder,
     MoveOrder,
     Order,
+    SetStanceOrder,
     SplitArmyOrder,
     TransferTroopsOrder,
 )
@@ -48,6 +49,12 @@ def encode_order(order: Order) -> dict:
             "target_id": order.target_id,
             "composition": [[cls, n] for cls, n in order.composition],
         }
+    if isinstance(order, SetStanceOrder):
+        return {
+            "kind": "stance",
+            "army_id": order.army_id,
+            "stance": order.stance,
+        }
     raise TypeError(f"Orden no serializable: {order!r}")
 
 
@@ -75,6 +82,11 @@ def decode_order(data: dict) -> Order:
             source_id=data["source_id"],
             target_id=data["target_id"],
             composition=tuple((cls, n) for cls, n in data["composition"]),
+        )
+    if kind == "stance":
+        return SetStanceOrder(
+            army_id=int(data["army_id"]),
+            stance=str(data["stance"]),
         )
     raise ValueError(f"Tipo de orden desconocido: {kind!r}")
 

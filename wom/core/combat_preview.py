@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from wom.core.army import Army
-from wom.core.config import UnitClass
+from wom.core.config import Faction, UnitClass
 from wom.core.pathfind import army_terrain_costs
 from wom.core.worldmap import Coord, WorldMap
 
@@ -52,6 +52,8 @@ def predict_battle(
     battle_config: dict,
     *,
     attack_from: Coord | None = None,
+    attacker_faction: Faction | None = None,
+    defender_faction: Faction | None = None,
 ) -> BattlePreview:
     """Calcula la previsión de una batalla sin aleatoriedad ni mutaciones.
 
@@ -70,6 +72,7 @@ def predict_battle(
         battle_config,
         is_defender=False,
         position=atk_pos,
+        faction=attacker_faction,
     )
     defender_power = _expected_army_power(
         defender,
@@ -79,6 +82,7 @@ def predict_battle(
         battle_config,
         is_defender=True,
         position=def_pos,
+        faction=defender_faction,
     )
     ratio = attacker_power / max(defender_power, 1e-9)
     tier, label = _classify_tier(ratio)
@@ -171,6 +175,7 @@ def _expected_army_power(
     *,
     is_defender: bool,
     position: Coord,
+    faction: Faction | None = None,
 ) -> float:
     """Poder esperado (factor de aleatoriedad = 1.0), fiel a battle._army_power."""
     cfg = battle_config
@@ -190,7 +195,15 @@ def _expected_army_power(
             if enemy_count > 0
         ) or 1.0
         bonus_terrain = unit.bonus_terreno.get(terrain, 1.0)
-        contribution = count * stat * bonus_vs * bonus_terrain
+        bonus_faction = 1.0
+        if faction is not None:
+            f_map = (
+                faction.bonus_defensa_clase
+                if is_defender
+                else faction.bonus_ataque_clase
+            )
+            bonus_faction = f_map.get(class_id, 1.0)
+        contribution = count * stat * bonus_vs * bonus_terrain * bonus_faction
         if not is_defender and unit.ignora_bonus_fort and enemy_in_fort:
             # Cancela el bonus de fuerte del defensor: esta clase pelea 1:1.
             contribution *= cfg["bonus_defensa_fort"]
@@ -202,8 +215,13 @@ def _expected_army_power(
     power *= food_min + (1.0 - food_min) * min(army.food, 100) / 100
     power *= xp_min + (1.0 - xp_min) * min(army.xp, 100) / 100
     if is_defender:
-        if world.fort_at(position):
+        in_fort = world.fort_at(position) is not None
+        if in_fort:
             power *= cfg["bonus_defensa_fort"]
         elif world.town_at(position):
             power *= cfg["bonus_defensa_town"]
+        if army.stance == "entrench" and not in_fort:
+            power *= 1.25
+        elif army.stance == "ambush":
+            power *= 1.20
     return power

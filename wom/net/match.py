@@ -31,6 +31,7 @@ from wom.core.orders import (
     CreateArmyOrder,
     MoveOrder,
     Order,
+    SetStanceOrder,
     SplitArmyOrder,
 )
 from wom.core.victory import VictoryMode, VictoryResult
@@ -87,16 +88,22 @@ def default_game_builder(
     nombre de cada asiento sale de `names`.
     """
     n = spec.max_players
+    rules = MatchRules.from_dict(spec.rules)
     players = [Player(i, names.get(i, f"Jugador {i + 1}"), is_ai=False) for i in range(n)]
     if spec.map_source == "scenario":
         if scenario_loader is None:
             raise ValueError("falta el cargador de escenarios")
         doc = scenario_loader(spec.map_ref)
-        game = Game.from_setup(doc.world, players, doc.army_specs, doc.victory_mode, seed=seed)
+        game = Game.from_setup(
+            doc.world, players, doc.army_specs, doc.victory_mode,
+            seed=seed, fog_of_war=doc.fog_of_war or rules.fog_of_war,
+        )
     else:
         size = str(spec.rules.get("map_size", "medio"))
-        game = Game.new(map_params_for(size, n, seed), players, VictoryMode.TOTAL)
-    rules = MatchRules.from_dict(spec.rules)
+        game = Game.new(
+            map_params_for(size, n, seed), players, VictoryMode.TOTAL,
+            fog_of_war=rules.fog_of_war,
+        )
     game.turn_limit = rules.max_turns
     return game
 
@@ -359,6 +366,8 @@ class MatchRunner:
             mode=self.tactical_mode,
             human_owners=humans,
             seed=self._turn_being_resolved * 1000 + self._battle_idx,
+            attacker_faction=self.game.faction_of(attacker.owner),
+            defender_faction=self.game.faction_of(defender.owner),
         )
         for msg in self.active_battle.drain():
             self._broadcast(msg)
@@ -414,7 +423,7 @@ class MatchRunner:
         if isinstance(order, CreateArmyOrder):
             fort = self.game.world.fort_at(order.position)
             return fort is not None and fort.owner == seat
-        if isinstance(order, MoveOrder):
+        if isinstance(order, (MoveOrder, SetStanceOrder)):
             return self._army_owner(order.army_id) == seat
         if isinstance(order, SplitArmyOrder):
             return self._army_owner(order.source_id) == seat

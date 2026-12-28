@@ -46,6 +46,40 @@ def load_unit_classes(path: Path | None = None) -> dict[str, UnitClass]:
     }
 
 
+@dataclass(frozen=True)
+class Faction:
+    """Definición de una facción jugable (cargada de factions.json)."""
+
+    id: str
+    nombre: str
+    descripcion: str
+    bonus_ataque_clase: dict[str, float]
+    bonus_defensa_clase: dict[str, float]
+    mult_xp_fort: float = 1.0
+    mult_produccion: float = 1.0
+    comida_extra: int = 0
+    vision_extra: int = 0
+
+
+def load_factions(path: Path | None = None) -> dict[str, Faction]:
+    """Carga las facciones jugables desde factions.json."""
+    raw = json.loads((path or CONFIG_DIR / "factions.json").read_text(encoding="utf-8"))
+    return {
+        faction_id: Faction(
+            id=faction_id,
+            nombre=data["nombre"],
+            descripcion=data.get("descripcion", ""),
+            bonus_ataque_clase=dict(data.get("bonus_ataque_clase", {})),
+            bonus_defensa_clase=dict(data.get("bonus_defensa_clase", {})),
+            mult_xp_fort=float(data.get("mult_xp_fort", 1.0)),
+            mult_produccion=float(data.get("mult_produccion", 1.0)),
+            comida_extra=int(data.get("comida_extra", 0)),
+            vision_extra=int(data.get("vision_extra", 0)),
+        )
+        for faction_id, data in raw.items()
+    }
+
+
 def load_game_config(path: Path | None = None) -> dict:
     """Carga los parámetros generales del juego desde game.json."""
     return json.loads((path or CONFIG_DIR / "game.json").read_text(encoding="utf-8"))

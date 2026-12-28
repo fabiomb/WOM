@@ -93,6 +93,8 @@ class NetBattleDriver:
         human_owners: list[int],
         seed: int,
         ai_levels: dict[int, str] | None = None,
+        attacker_faction=None,
+        defender_faction=None,
     ) -> None:
         self.battle_id = battle_id
         self.attacker_id = attacker.id
@@ -104,7 +106,9 @@ class NetBattleDriver:
         self.seed = seed
 
         self.battle = build_tactical_battle(
-            attacker, defender, world, classes, battle_config, random.Random(seed)
+            attacker, defender, world, classes, battle_config, random.Random(seed),
+            attacker_faction=attacker_faction,
+            defender_faction=defender_faction,
         )
         # Bandos no-humanos del combate (ausentes / IA): los conduce TacticalAI.
         ai_levels = ai_levels or {}

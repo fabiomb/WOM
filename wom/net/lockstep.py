@@ -33,6 +33,7 @@ from wom.core.orders import (
     MergeArmyOrder,
     MoveOrder,
     Order,
+    SetStanceOrder,
     SplitArmyOrder,
     TransferTroopsOrder,
 )
@@ -158,7 +159,8 @@ _KIND_RANK = {
     MergeArmyOrder: 1,
     SplitArmyOrder: 2,
     TransferTroopsOrder: 3,
-    MoveOrder: 4,
+    SetStanceOrder: 4,
+    MoveOrder: 5,
 }
 
 
@@ -168,6 +170,8 @@ def _order_key(order: Order):
         return (rank, order.position)
     if isinstance(order, MoveOrder):
         return (rank, (order.army_id,))
+    if isinstance(order, SetStanceOrder):
+        return (rank, (order.army_id, order.stance))
     if isinstance(order, MergeArmyOrder):
         return (rank, (order.source_id, order.target_id))
     if isinstance(order, SplitArmyOrder):
@@ -606,6 +610,8 @@ class NetGame:
             mode=self.tactical_mode,
             human_owners=humans,
             seed=self._battle_seed(),
+            attacker_faction=self.game.faction_of(attacker.owner),
+            defender_faction=self.game.faction_of(defender.owner),
         )
         for msg in self.active_battle.drain():
             self.session.broadcast_battle(msg)
@@ -658,6 +664,8 @@ class NetGame:
         battle = build_tactical_battle(
             attacker, defender, self.game.world, self.game.classes,
             self.game.config["batalla"], random.Random(msg.seed),
+            attacker_faction=self.game.faction_of(attacker.owner),
+            defender_faction=self.game.faction_of(defender.owner),
         )
         if getattr(msg, "obstacles", None):
             battle.obstacles = tuple(
@@ -693,7 +701,7 @@ class NetGame:
         if isinstance(order, CreateArmyOrder):
             fort = self.game.world.fort_at(order.position)
             return fort is not None and fort.owner == player_id
-        if isinstance(order, MoveOrder):
+        if isinstance(order, (MoveOrder, SetStanceOrder)):
             return self._army_owner(order.army_id) == player_id
         if isinstance(order, SplitArmyOrder):
             return self._army_owner(order.source_id) == player_id

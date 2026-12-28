@@ -1,0 +1,42 @@
+{
+  "guardia_hierro": {
+    "nombre": "Guardia de Hierro",
+    "descripcion": "Acero inquebrantable: +10% defensa a Soldados y +15% recuperación de XP en fuertes.",
+    "bonus_ataque_clase": {},
+    "bonus_defensa_clase": { "soldado": 1.10 },
+    "mult_xp_fort": 1.15,
+    "mult_produccion": 1.0,
+    "comida_extra": 0,
+    "vision_extra": 0
+  },
+  "horda_carmesi": {
+    "nombre": "Horda Carmesí",
+    "descripcion": "Furia montada: +12% ataque a Caballeros y +2 comida inicial.",
+    "bonus_ataque_clase": { "caballero": 1.12 },
+    "bonus_defensa_clase": {},
+    "mult_xp_fort": 1.0,
+    "mult_produccion": 1.0,
+    "comida_extra": 2,
+    "vision_extra": 0
+  },
+  "cazadores_sombra": {
+    "nombre": "Cazadores del Bosque",
+    "descripcion": "Ojos en la espesura: +12% ataque a Arqueros y +1 radio de visión.",
+    "bonus_ataque_clase": { "arquero": 1.12 },
+    "bonus_defensa_clase": {},
+    "mult_xp_fort": 1.0,
+    "mult_produccion": 1.0,
+    "comida_extra": 0,
+    "vision_extra": 1
+  },
+  "hijos_pantano": {
+    "nombre": "Hijos del Pantano",
+    "descripcion": "Guerrilla implacable: +15% ataque y defensa a Partisanos y +15% producción en fuertes.",
+    "bonus_ataque_clase": { "partisano": 1.15 },
+    "bonus_defensa_clase": { "partisano": 1.15 },
+    "mult_xp_fort": 1.0,
+    "mult_produccion": 1.15,
+    "comida_extra": 0,
+    "vision_extra": 0
+  }
+}

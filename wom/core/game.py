@@ -37,14 +37,20 @@ import math
 import random
 from dataclasses import dataclass, field
 
-from wom.core.army import Army
+from wom.core.army import AMBUSH_TERRAINS, STANCES, Army
 from wom.core.battle import (
     ATTACKER_FALLS_BACK,
     DEFENDER_FALLS_BACK,
     BattleResult,
     resolve_battle,
 )
-from wom.core.config import UnitClass, load_game_config, load_unit_classes
+from wom.core.config import (
+    Faction,
+    UnitClass,
+    load_factions,
+    load_game_config,
+    load_unit_classes,
+)
 from wom.core.hexgrid import are_adjacent, hex_distance, hex_opposite_pairs
 from wom.core.mapgen import MapParams, generate_map
 from wom.core.pathfind import army_terrain_costs
@@ -52,10 +58,12 @@ from wom.core.orders import (
     CreateArmyOrder,
     MergeArmyOrder,
     Order,
+    SetStanceOrder,
     SplitArmyOrder,
     TransferTroopsOrder,
 )
 from wom.core.victory import VictoryMode, VictoryResult, check_victory
+from wom.core.vision import visible_hexes
 from wom.core.worldmap import Coord, Fort, WorldMap
 
 
@@ -71,6 +79,8 @@ class Player:
     # Tropas propias perdidas en toda la partida (bajas en batalla y
     # ejércitos disueltos); lo muestra el HUD.
     troops_lost: int = 0
+    # Facción elegida (id en factions.json; "" ⇒ sin facción / clásico).
+    faction: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -80,11 +90,20 @@ class Player:
             "food": self.food,
             "ai_level": self.ai_level,
             "troops_lost": self.troops_lost,
+            "faction": self.faction,
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> "Player":
-        return cls(**data)
+        return cls(
+            id=data["id"],
+            name=data["name"],
+            is_ai=data.get("is_ai", False),
+            food=data.get("food", 0),
+            ai_level=data.get("ai_level"),
+            troops_lost=data.get("troops_lost", 0),
+            faction=data.get("faction", ""),
+        )
 
 
 @dataclass
@@ -130,6 +149,11 @@ class Game:
     last_casualties: list[tuple[Coord, int, int]] = field(default_factory=list)
     last_production: list[tuple[Coord, int, str]] = field(default_factory=list)
     _battle_queue: list[tuple[int, int]] = field(default_factory=list)
+    # Facciones cargadas desde data/config/factions.json (no se serializan).
+    factions: dict[str, Faction] = field(default_factory=load_factions)
+    # Niebla de guerra opcional y hexes explorados por jugador.
+    fog_of_war: bool = False
+    explored: dict[int, set[Coord]] = field(default_factory=dict)
 
     @classmethod
     def new(
@@ -137,6 +161,8 @@ class Game:
         map_params: MapParams,
         players: list[Player],
         victory_mode: VictoryMode = VictoryMode.TOTAL,
+        *,
+        fog_of_war: bool = False,
     ) -> "Game":
         """Crea una partida nueva: genera el mapa y los ejércitos iniciales."""
         seed = map_params.seed if map_params.seed is not None else random.randrange(2**32)
@@ -151,10 +177,15 @@ class Game:
             victory_mode=victory_mode,
             rng=rng,
             seed=seed,
+            fog_of_war=fog_of_war,
         )
         for player in game.players:
-            player.food = game.config["comida_inicial"]
+            faction = game.factions.get(player.faction)
+            extra = faction.comida_extra if faction is not None else 0
+            player.food = game.config["comida_inicial"] + extra
         game._spawn_initial_armies()
+        if game.fog_of_war:
+            game.update_vision()
         return game
 
     @classmethod
@@ -165,6 +196,8 @@ class Game:
         army_specs: list[dict],
         victory_mode: VictoryMode = VictoryMode.TOTAL,
         seed: int | None = None,
+        *,
+        fog_of_war: bool = False,
     ) -> "Game":
         """Crea una partida nueva (turno 0) a partir de un mapa ya armado.
 
@@ -185,9 +218,12 @@ class Game:
             victory_mode=victory_mode,
             rng=rng,
             seed=seed,
+            fog_of_war=fog_of_war,
         )
         for player in game.players:
-            player.food = game.config["comida_inicial"]
+            faction = game.factions.get(player.faction)
+            extra = faction.comida_extra if faction is not None else 0
+            player.food = game.config["comida_inicial"] + extra
         for spec in army_specs:
             composition = {c: n for c, n in dict(spec["composition"]).items() if n > 0}
             if not composition:
@@ -197,6 +233,8 @@ class Game:
                 army.xp = spec["xp"]
             if "food" in spec:
                 army.food = spec["food"]
+        if game.fog_of_war:
+            game.update_vision()
         return game
 
     # --- fases del turno -------------------------------------------------
@@ -242,6 +280,8 @@ class Game:
         self._recover()
         self.turn += 1
         self._fade_crosses()
+        if self.fog_of_war:
+            self.update_vision()
         return check_victory(self, self.victory_mode)
 
     def _spawn_initial_armies(self) -> None:
@@ -253,8 +293,9 @@ class Game:
 
     def _apply_orders(self, orders: list[Order]) -> None:
         # Las reorganizaciones (crear/fusionar/dividir) se aplican antes que
-        # los paths: cambian qué ejércitos existen, y las MoveOrder restantes
-        # deben referirse al estado ya reorganizado.
+        # las posturas y los paths: cambian qué ejércitos existen, y las
+        # SetStanceOrder/MoveOrder restantes actúan sobre el estado final.
+        stances: list[SetStanceOrder] = []
         moves = []
         for order in orders:
             if isinstance(order, CreateArmyOrder):
@@ -267,11 +308,17 @@ class Game:
                 self.transfer_troops(
                     order.source_id, order.target_id, dict(order.composition)
                 )
+            elif isinstance(order, SetStanceOrder):
+                stances.append(order)
             else:
                 moves.append(order)
+        for order in stances:
+            self.set_stance(order.army_id, order.stance)
         for order in moves:
             army = self.army_by_id(order.army_id)
             if army is not None and not army.is_destroyed:
+                if order.path and army.stance in ("entrench", "ambush"):
+                    army.stance = "normal"
                 army.path = list(order.path)
 
     def _create_army_from_fort(self, position: Coord) -> None:
@@ -347,7 +394,12 @@ class Game:
             result = resolve_battle(
                 attacker, defender, self.world, self.classes,
                 self.config["batalla"], self.rng,
+                attacker_faction=self.faction_of(attacker.owner),
+                defender_faction=self.faction_of(defender.owner),
             )
+        # La emboscada se revela al entrar en combate (solo aplica en ese choque).
+        if defender.stance == "ambush":
+            defender.stance = "normal"
         self.last_battles.append((defender.position, result.outcome.name))
         self.last_clashes.append((attacker.id, defender.id))
         self.battles_fought += 1
@@ -416,9 +468,11 @@ class Game:
             if town.owner >= 0 and food_gain > 0:
                 self.players[town.owner].food += food_gain
                 self.last_production.append((town.position, food_gain, "food"))
-        rate = self.config["tasa_produccion_fort"]
+        base_rate = self.config["tasa_produccion_fort"]
         max_reserve = self.config["max_reserva_fort"]
         for player in self.players:
+            faction = self.factions.get(player.faction)
+            rate = base_rate * (faction.mult_produccion if faction is not None else 1.0)
             forts = [
                 f for f in self.world.forts
                 if f.owner == player.id and not self._enemy_on(f.position, player.id)
@@ -498,7 +552,12 @@ class Game:
             if own_site:
                 fort = self.world.fort_at(army.position)
                 kind = "fort" if fort else "town"
-                army.xp = min(xp_max, army.xp + xp_cfg[kind])
+                xp_gain = xp_cfg[kind]
+                if fort is not None:
+                    faction = self.faction_of(army.owner)
+                    if faction is not None and faction.mult_xp_fort != 1.0:
+                        xp_gain = round(xp_gain * faction.mult_xp_fort)
+                army.xp = min(xp_max, army.xp + xp_gain)
                 if fort is not None:
                     self._resupply(fort, army)  # recarga tropas de la reserva
                     player = self.players[army.owner]
@@ -512,6 +571,22 @@ class Game:
             else:
                 army.xp = min(xp_max, army.xp + xp_cfg["campo"])
                 army.food = max(0, army.food - food_cfg["decaimiento_por_turno"])
+
+            # Efectos y mantenimiento de postura al cierre del turno.
+            if army.stance == "entrench":
+                army.xp = min(xp_max, army.xp + 2)
+            elif army.stance == "forced_march":
+                army.food = max(0, army.food - 8)
+                army.xp = max(0, army.xp - 4)
+                if army.food < 20 or army.xp < 25:
+                    army.stance = "normal"
+            elif army.stance == "ambush":
+                if (
+                    self.world.terrain_at(army.position).value not in AMBUSH_TERRAINS
+                    or self.world.fort_at(army.position) is not None
+                    or self.world.town_at(army.position) is not None
+                ):
+                    army.stance = "normal"
 
     def _kill(self, army: Army) -> None:
         """Elimina un ejército derrotado y deja una cruz en el mapa."""
@@ -527,6 +602,56 @@ class Game:
         self.crosses = [c for c in self.crosses if self.turn - c[2] <= lifetime]
 
     # --- consultas y helpers usados por UI, AI y persistencia -------------
+
+    def faction_of(self, player_id: int) -> Faction | None:
+        """Facción del jugador (o None si juega sin facción / id inválido)."""
+        if not (0 <= player_id < len(self.players)):
+            return None
+        fid = self.players[player_id].faction
+        return self.factions.get(fid) if fid else None
+
+    def update_vision(self) -> None:
+        """Actualiza los hexes explorados de cada jugador cuando hay niebla de guerra."""
+        if not self.fog_of_war:
+            return
+        for player in self.players:
+            seen = visible_hexes(self, player.id)
+            self.explored.setdefault(player.id, set()).update(seen)
+
+    def can_set_stance(self, army: Army, stance: str) -> tuple[bool, str]:
+        """Valida si `army` puede adoptar la postura `stance`."""
+        if stance not in STANCES:
+            return False, f"Postura desconocida: {stance}"
+        if stance == "forced_march":
+            if army.food < 20 or army.xp < 25:
+                return False, "Marcha forzada requiere comida >= 20 y XP >= 25"
+            return True, ""
+        if stance == "ambush":
+            terrain_val = self.world.terrain_at(army.position).value
+            on_site = (
+                self.world.fort_at(army.position) is not None
+                or self.world.town_at(army.position) is not None
+            )
+            if terrain_val not in AMBUSH_TERRAINS or on_site:
+                return (
+                    False,
+                    "Emboscada solo es válida en bosque o pantano (fuera de fuertes y pueblos)",
+                )
+            return True, ""
+        return True, ""
+
+    def set_stance(self, army_id: int, stance: str) -> bool:
+        """Aplica la postura al ejército si cumple sus requisitos."""
+        army = self.army_by_id(army_id)
+        if army is None or army.is_destroyed:
+            return False
+        ok, _ = self.can_set_stance(army, stance)
+        if not ok:
+            return False
+        army.stance = stance
+        if stance in ("entrench", "ambush"):
+            army.path.clear()
+        return True
 
     def merge_armies(self, source_id: int, target_id: int) -> bool:
         """Fusiona el ejército `source` entero dentro de `target` (acción del
@@ -647,6 +772,11 @@ class Game:
             "crosses": [list(c) for c in self.crosses],
             "next_army_id": self.next_army_id,
             "rng_state": _encode_rng_state(self.rng.getstate()),
+            "fog_of_war": self.fog_of_war,
+            "explored": {
+                str(pid): [list(c) for c in sorted(coords)]
+                for pid, coords in sorted(self.explored.items())
+            },
         }
 
     def load_state(self, data: dict) -> None:
@@ -666,6 +796,8 @@ class Game:
         self.battles_fought = fresh.battles_fought
         self.crosses = fresh.crosses
         self.next_army_id = fresh.next_army_id
+        self.fog_of_war = fresh.fog_of_war
+        self.explored = fresh.explored
         self.rng.setstate(fresh.rng.getstate())
         for transient in (
             self.last_battles,
@@ -704,6 +836,11 @@ class Game:
                 for c in data["crosses"]
             ],
             next_army_id=data["next_army_id"],
+            fog_of_war=bool(data.get("fog_of_war", False)),
+            explored={
+                int(pid): {tuple(c) for c in coords}
+                for pid, coords in data.get("explored", {}).items()
+            },
         )
 
     def armies_of(self, player_id: int) -> list[Army]:

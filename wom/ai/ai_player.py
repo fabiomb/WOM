@@ -81,9 +81,11 @@ from wom.core.orders import (
     MergeArmyOrder,
     MoveOrder,
     Order,
+    SetStanceOrder,
     SplitArmyOrder,
 )
 from wom.core.pathfind import army_terrain_costs, dijkstra, reconstruct_path
+from wom.core.vision import is_army_visible, visible_hexes
 from wom.core.worldmap import Coord
 
 # Valores base de cada tipo de objetivo. Los pesos del nivel los modulan;
@@ -189,7 +191,13 @@ class AIPlayer:
             )
             self._announced = True
         orders: list[Order] = self._creation_orders(game)
-        enemies = [a for a in game.armies if a.owner != self.player_id]
+        visible = visible_hexes(game, self.player_id) if game.fog_of_war else None
+        enemies = [
+            a
+            for a in game.armies
+            if a.owner != self.player_id
+            and is_army_visible(game, self.player_id, a, visible)
+        ]
         threats = self._fort_threats(game, enemies)
         frontier = self._frontier_forts(game, enemies)
         my_strengths = [
@@ -208,7 +216,13 @@ class AIPlayer:
             order = self._army_order(
                 game, army, enemies, threats, frontier, my_strengths, claimed
             )
-            if order is not None:
+            hold_stance, stance_order = self._stance_decision(
+                game, army, enemies, threats, order
+            )
+            if hold_stance:
+                if stance_order is not None:
+                    orders.append(stance_order)
+            elif order is not None:
                 orders.append(order)
         self._remember_enemies(game, enemies)
         return orders
@@ -286,6 +300,74 @@ class AIPlayer:
             return MoveOrder(army_id=army.id, path=())  # mantener posición
         path = reconstruct_path(prev, army.position, target)
         return MoveOrder(army_id=army.id, path=tuple(path)) if path else None
+
+    def _stance_decision(
+        self,
+        game: Game,
+        army: Army,
+        enemies: list[Army],
+        threats: dict[Coord, tuple[Army, int, bool]],
+        move_order: Order | None,
+    ) -> tuple[bool, SetStanceOrder | None]:
+        """Decide si un ejército (nivel difícil) adopta postura defensiva/emboscada.
+
+        Devuelve ``(hold_stance, order)``: si ``hold_stance`` es True, el
+        ejército mantiene posición en la postura elegida (emitiendo ``order``
+        solo si todavía no estaba en ella) en lugar de marchar.
+        """
+        if self.level != "dificil" or not enemies:
+            return False, None
+        if army.total_troops < game.config["max_army_size"] * DAMAGED_FRACTION:
+            return False, None
+        if army.food < FOOD_LOW:
+            return False, None
+        if game.world.fort_at(army.position) is not None:
+            return False, None
+        if isinstance(move_order, MoveOrder) and move_order.path:
+            dest = move_order.path[-1]
+            if dest in threats:
+                return False, None
+            dest_army = game.army_at(dest)
+            if dest_army is not None and dest_army.owner != self.player_id:
+                return False, None
+
+        nearest_enemy = min(
+            enemies, key=lambda e: hex_distance(army.position, e.position)
+        )
+        nearest_dist = hex_distance(army.position, nearest_enemy.position)
+        if nearest_dist > THREAT_RADIUS:
+            return False, None
+
+        holding = move_order is None or (
+            isinstance(move_order, MoveOrder) and not move_order.path
+        )
+        enemy_stronger = (
+            _strength(nearest_enemy, game.classes) >= _strength(army, game.classes) * 0.9
+        )
+
+        # Emboscada: ejército rico en partisanos en bosque/pantano cerca del frente.
+        partisans = army.composition.get("partisano", 0)
+        if (
+            partisans >= army.total_troops * 0.4
+            and game.can_set_stance(army, "ambush")[0]
+            and (holding or (nearest_dist <= 4 and enemy_stronger))
+        ):
+            if army.stance != "ambush":
+                self._log(game, f"ejército {army.id} en {army.position}: emboscada")
+                return True, SetStanceOrder(army_id=army.id, stance="ambush")
+            return True, None
+
+        # Atrincherar: cuello de botella abierto (<= 3 vecinos) o manteniendo posición.
+        choke = len(game.world.neighbors(army.position)) <= 3
+        if game.can_set_stance(army, "entrench")[0] and (
+            holding or (choke and nearest_dist <= 4 and enemy_stronger)
+        ):
+            if army.stance != "entrench":
+                self._log(game, f"ejército {army.id} en {army.position}: atrincherar")
+                return True, SetStanceOrder(army_id=army.id, stance="entrench")
+            return True, None
+
+        return False, None
 
     def _capture_candidates(
         self, game: Game, dist: dict[Coord, float]
